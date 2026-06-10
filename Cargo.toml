@@ -1,6 +1,17 @@
-[package]
-name = "emacs_src_rust"
-version = "0.1.0"
-edition = "2024"
+[workspace]
+resolver = "3"
+members = ["crates/*"]
 
-[dependencies]
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+# Safety policy (CLAUDE.md): pure Rust, no unsafe. Crates inherit via
+# `[lints] workspace = true`. The future `os` crate may downgrade to
+# deny + per-block allow, per policy.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"

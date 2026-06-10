@@ -1,0 +1,799 @@
+//! C: src/alloc.c — allocation and garbage collection — plus the
+//! interning operations of src/lread.c, which need the heap.
+//!
+//! ## The safepoint invariant (load-bearing, inherited from C)
+//!
+//! Allocation **never** triggers a collection. In GNU Emacs,
+//! `garbage_collect` runs only from `maybe_gc` at evaluator safepoints
+//! (`eval_sub`, `Ffuncall`, the command loop), never inside `Fcons` or the
+//! other allocators; allocation merely decrements `consing_until_gc`.
+//! We keep exactly that contract: a raw `LispObject` may be held across
+//! any number of allocations, and must be reachable from a GC root only
+//! across an explicit [`Heap::garbage_collect`] / [`Heap::maybe_gc`] call.
+//!
+//! ## Roots
+//!
+//! C roots a collection in `staticpro`'d globals, the `lispsym` builtins,
+//! and a conservative scan of the C stack. There is no conservative
+//! stack scanning in safe Rust, so the root set here is precise:
+//! builtin symbols, the initial obarray (C: `staticpro (&initial_obarray)`),
+//! and an explicit root stack ([`Heap::push_root`] / [`Heap::pop_root`])
+//! for temporaries that must survive a safepoint. Phase 2's evaluator
+//! state (specpdl, eval frames) will join the root set when it exists.
+
+use crate::arena::Arena;
+use crate::cons::Cons;
+use crate::obarray::{Obarray, INITIAL_OBARRAY_BITS, OBARRAY_MAX_BITS};
+use crate::object::{LispObject, LispType, SymbolIdx};
+use crate::string::LispString;
+use crate::symbol::{
+    Interned, Symbol, TrappedWrite, BUILTIN_SYMBOL_NAMES, N_BUILTIN_SYMBOLS, Qnil, Qt, Qunbound,
+};
+use crate::vector::Vectorlike;
+
+/// C: `GC_DEFAULT_THRESHOLD` (`100000 * word_size`), src/alloc.c.
+pub const GC_DEFAULT_THRESHOLD: i64 = 100_000 * 8;
+
+/// Result of [`Heap::oblookup`]. C's `oblookup` returns either the found
+/// symbol or the bucket index as a fixnum (recording the bucket in the
+/// global `oblookup_last_bucket_number`); an enum carries the same
+/// information without the global.
+#[derive(Clone, Copy, Debug)]
+pub enum ObLookup {
+    Found { symbol: LispObject, bucket: usize },
+    NotFound { bucket: usize },
+}
+
+/// Per-collection statistics. C's `garbage_collect` consing/timing stats
+/// feed `Fgarbage_collect`'s Lisp-visible return value, which arrives with
+/// Phase 2; this struct serves the unit tests until then.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GcStats {
+    pub freed_conses: usize,
+    pub freed_symbols: usize,
+    pub freed_strings: usize,
+    pub freed_vectors: usize,
+    pub freed_floats: usize,
+}
+
+impl GcStats {
+    pub fn total_freed(&self) -> usize {
+        self.freed_conses
+            + self.freed_symbols
+            + self.freed_strings
+            + self.freed_vectors
+            + self.freed_floats
+    }
+}
+
+/// The Lisp heap: typed arenas, the initial obarray, GC bookkeeping.
+pub struct Heap {
+    pub(crate) symbols: Arena<Symbol>,
+    pub(crate) conses: Arena<Cons>,
+    pub(crate) strings: Arena<LispString>,
+    pub(crate) vectors: Arena<Vectorlike>,
+    pub(crate) floats: Arena<f64>,
+    /// C: `initial_obarray`, src/lread.c (staticpro'd → permanent root).
+    initial_obarray: LispObject,
+    /// Explicit GC roots (replaces C's conservative stack scan).
+    roots: Vec<LispObject>,
+    /// C: `consing_until_gc`, src/alloc.c. Goes negative once enough bytes
+    /// have been allocated that a safepoint should collect. Byte counts
+    /// are close to but not exactly C's (allocator mechanics differ).
+    pub consing_until_gc: i64,
+    /// C: `gc_cons_threshold`, src/alloc.c (the `gc-cons-percentage`
+    /// refinement belongs to later phases).
+    pub gc_cons_threshold: i64,
+    /// C: `gcs_done`, src/alloc.c.
+    pub gcs_done: usize,
+}
+
+impl Default for Heap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Heap {
+    /// Create a heap with the builtin symbols defined and interned.
+    /// C: `init_alloc_once` + `init_obarray_once` (src/alloc.c,
+    /// src/lread.c).
+    pub fn new() -> Self {
+        let mut heap = Heap {
+            symbols: Arena::new(),
+            conses: Arena::new(),
+            strings: Arena::new(),
+            vectors: Arena::new(),
+            floats: Arena::new(),
+            initial_obarray: LispObject::NIL,
+            roots: Vec::new(),
+            consing_until_gc: GC_DEFAULT_THRESHOLD,
+            gc_cons_threshold: GC_DEFAULT_THRESHOLD,
+            gcs_done: 0,
+        };
+
+        // C: init_obarray_once — Vobarray = make_obarray (15).
+        heap.initial_obarray = heap.make_obarray(INITIAL_OBARRAY_BITS);
+
+        // Reserve the builtin symbol slots first so their arena indices
+        // are fixed (C: the static lispsym array), then run the
+        // define_symbol path over them.
+        for name in BUILTIN_SYMBOL_NAMES {
+            let name_handle = heap.make_string(name);
+            let idx = heap.symbols.alloc(Symbol {
+                name: name_handle,
+                value: Qunbound,
+                function: Qnil,
+                plist: Qnil,
+                next: None,
+                interned: Interned::Uninterned,
+                trapped_write: TrappedWrite::Untrapped,
+                declared_special: false,
+            });
+            let sym = LispObject::from_symbol_index(SymbolIdx(idx));
+
+            // C: define_symbol — Qunbound stays uninterned so it cannot be
+            // confused with a program's `unbound` symbol.
+            if sym != Qunbound {
+                let bytes = name.as_bytes().to_vec();
+                match heap.oblookup_in(heap.initial_obarray, &bytes, name.chars().count()) {
+                    ObLookup::NotFound { bucket } => {
+                        heap.intern_sym(sym, heap.initial_obarray, bucket);
+                    }
+                    ObLookup::Found { .. } => unreachable!("duplicate builtin symbol name"),
+                }
+            }
+        }
+
+        // C: init_obarray_once — nil and t are self-valued constants and
+        // declared special.
+        for sym in [Qnil, Qt] {
+            let s = heap.symbol_mut(sym);
+            s.value = sym;
+            s.trapped_write = TrappedWrite::NoWrite; // C: make_symbol_constant
+            s.declared_special = true;
+        }
+
+        heap
+    }
+
+    fn account_alloc(&mut self, nbytes: usize) {
+        // C: every allocator does `consing_until_gc -= nbytes`.
+        self.consing_until_gc -= nbytes as i64;
+    }
+
+    // ----------------------------------------------------------------
+    // Allocation. None of these ever collect (see module docs).
+    // ----------------------------------------------------------------
+
+    /// C: `Fcons`, src/alloc.c.
+    pub fn cons(&mut self, car: LispObject, cdr: LispObject) -> LispObject {
+        self.account_alloc(size_of::<Cons>());
+        let idx = self.conses.alloc(Cons { car, cdr });
+        LispObject::from_cons_index(crate::object::ConsIdx(idx))
+    }
+
+    /// Build a proper list from a slice. C: `list1`..`list5`/`listn`,
+    /// src/alloc.c.
+    pub fn list(&mut self, elements: &[LispObject]) -> LispObject {
+        let mut tail = Qnil;
+        for &elt in elements.iter().rev() {
+            tail = self.cons(elt, tail);
+        }
+        tail
+    }
+
+    /// C: `make_float`, src/alloc.c. Every call allocates a fresh object;
+    /// equal floats are never `eq`, as in C.
+    pub fn make_float(&mut self, value: f64) -> LispObject {
+        self.account_alloc(size_of::<f64>());
+        let idx = self.floats.alloc(value);
+        LispObject::from_float_index(crate::object::FloatIdx(idx))
+    }
+
+    /// C: `make_string`, src/alloc.c: unibyte if the bytes contain no
+    /// multibyte sequence, else multibyte. For the valid UTF-8 that a
+    /// `&str` guarantees, that rule reduces to: multibyte iff non-ASCII.
+    /// (The full `parse_str_as_multibyte` scan over arbitrary bytes is
+    /// ported with the Phase 1 reader, its first real client.)
+    pub fn make_string(&mut self, s: &str) -> LispObject {
+        if s.is_ascii() {
+            self.make_unibyte_string(s.as_bytes())
+        } else {
+            self.make_multibyte_string(s.as_bytes().to_vec(), s.chars().count())
+        }
+    }
+
+    /// C: `make_unibyte_string`, src/alloc.c.
+    pub fn make_unibyte_string(&mut self, bytes: &[u8]) -> LispObject {
+        self.account_alloc(size_of::<LispString>() + bytes.len());
+        let idx = self.strings.alloc(LispString {
+            nchars: bytes.len(),
+            data: bytes.to_vec(),
+            multibyte: false,
+        });
+        LispObject::from_string_index(crate::object::StringIdx(idx))
+    }
+
+    /// C: `make_multibyte_string`, src/alloc.c. The caller supplies the
+    /// character count, exactly like the C signature.
+    pub fn make_multibyte_string(&mut self, bytes: Vec<u8>, nchars: usize) -> LispObject {
+        debug_assert!(nchars <= bytes.len());
+        self.account_alloc(size_of::<LispString>() + bytes.len());
+        let idx = self.strings.alloc(LispString {
+            nchars,
+            data: bytes,
+            multibyte: true,
+        });
+        LispObject::from_string_index(crate::object::StringIdx(idx))
+    }
+
+    /// C: `make_vector` / `Fmake_vector`, src/alloc.c.
+    pub fn make_vector(&mut self, length: usize, init: LispObject) -> LispObject {
+        self.account_alloc(size_of::<Vectorlike>() + length * size_of::<LispObject>());
+        let idx = self.vectors.alloc(Vectorlike::Normal(vec![init; length]));
+        LispObject::from_vector_index(crate::object::VectorIdx(idx))
+    }
+
+    /// C: `make_obarray`, src/lread.c.
+    pub fn make_obarray(&mut self, bits: u32) -> LispObject {
+        assert!(bits <= OBARRAY_MAX_BITS);
+        self.account_alloc(size_of::<Vectorlike>() + (1usize << bits) * size_of::<LispObject>());
+        let idx = self.vectors.alloc(Vectorlike::Obarray(Obarray::with_bits(bits)));
+        LispObject::from_vector_index(crate::object::VectorIdx(idx))
+    }
+
+    /// C: `Fmake_symbol` + `init_symbol`, src/alloc.c — a fresh
+    /// *uninterned* symbol. NAME must be a string.
+    pub fn make_symbol(&mut self, name: LispObject) -> LispObject {
+        assert!(name.is_string(), "make-symbol: NAME must be a string");
+        self.account_alloc(size_of::<Symbol>());
+        // C: init_symbol defaults.
+        let idx = self.symbols.alloc(Symbol {
+            name,
+            value: Qunbound,
+            function: Qnil,
+            plist: Qnil,
+            next: None,
+            interned: Interned::Uninterned,
+            trapped_write: TrappedWrite::Untrapped,
+            declared_special: false,
+        });
+        LispObject::from_symbol_index(SymbolIdx(idx))
+    }
+
+    // ----------------------------------------------------------------
+    // Accessors. These are the *internal* (XFOO) level: they panic on a
+    // type mismatch like C's eassert, because Lisp-level `signal` belongs
+    // to the Phase 2 error machinery.
+    // ----------------------------------------------------------------
+
+    /// C: `XCAR`, src/lisp.h.
+    pub fn car(&self, cons: LispObject) -> LispObject {
+        self.conses.get(cons.cons_idx().0).car
+    }
+
+    /// C: `XCDR`, src/lisp.h.
+    pub fn cdr(&self, cons: LispObject) -> LispObject {
+        self.conses.get(cons.cons_idx().0).cdr
+    }
+
+    /// C: `XSETCAR`, src/lisp.h.
+    pub fn set_car(&mut self, cons: LispObject, value: LispObject) {
+        self.conses.get_mut(cons.cons_idx().0).car = value;
+    }
+
+    /// C: `XSETCDR`, src/lisp.h.
+    pub fn set_cdr(&mut self, cons: LispObject, value: LispObject) {
+        self.conses.get_mut(cons.cons_idx().0).cdr = value;
+    }
+
+    /// C: `XFLOAT_DATA`, src/lisp.h.
+    pub fn float_value(&self, float: LispObject) -> f64 {
+        *self.floats.get(float.float_idx().0)
+    }
+
+    /// C: `XSTRING`, src/lisp.h.
+    pub fn string(&self, string: LispObject) -> &LispString {
+        self.strings.get(string.string_idx().0)
+    }
+
+    /// C: `XBARE_SYMBOL`, src/lisp.h.
+    pub fn symbol(&self, symbol: LispObject) -> &Symbol {
+        self.symbols.get(symbol.symbol_idx().0)
+    }
+
+    pub fn symbol_mut(&mut self, symbol: LispObject) -> &mut Symbol {
+        self.symbols.get_mut(symbol.symbol_idx().0)
+    }
+
+    /// C: `SYMBOL_NAME`, src/lisp.h — the name as `&str`.
+    /// (Builtin and ordinary symbol names in this phase are valid UTF-8;
+    /// symbols with raw-byte names will need a bytes-level accessor when
+    /// the reader can create them.)
+    pub fn symbol_name(&self, symbol: LispObject) -> &str {
+        let name = self.symbol(symbol).name;
+        core::str::from_utf8(self.string(name).bytes())
+            .expect("symbol name is not valid UTF-8")
+    }
+
+    /// C: `ASIZE`, src/lisp.h. Panics on non-plain-vector (pseudovectors
+    /// have their own size notions).
+    pub fn vector_len(&self, vector: LispObject) -> usize {
+        match self.vectors.get(vector.vector_idx().0) {
+            Vectorlike::Normal(v) => v.len(),
+            other => panic!("vector_len on pseudovector {other:?}"),
+        }
+    }
+
+    /// C: `AREF`, src/lisp.h.
+    pub fn vector_ref(&self, vector: LispObject, i: usize) -> LispObject {
+        match self.vectors.get(vector.vector_idx().0) {
+            Vectorlike::Normal(v) => v[i],
+            other => panic!("vector_ref on pseudovector {other:?}"),
+        }
+    }
+
+    /// C: `ASET`, src/lisp.h.
+    pub fn vector_set(&mut self, vector: LispObject, i: usize, value: LispObject) {
+        match self.vectors.get_mut(vector.vector_idx().0) {
+            Vectorlike::Normal(v) => v[i] = value,
+            other => panic!("vector_set on pseudovector {other:?}"),
+        }
+    }
+
+    /// C: `OBARRAYP` + `XOBARRAY`, src/lisp.h.
+    pub fn obarray(&self, obarray: LispObject) -> &Obarray {
+        match self.vectors.get(obarray.vector_idx().0) {
+            Vectorlike::Obarray(o) => o,
+            other => panic!("not an obarray: {other:?}"),
+        }
+    }
+
+    fn obarray_mut(&mut self, obarray: LispObject) -> &mut Obarray {
+        match self.vectors.get_mut(obarray.vector_idx().0) {
+            Vectorlike::Obarray(o) => o,
+            other => panic!("not an obarray: {other:?}"),
+        }
+    }
+
+    /// The default obarray. C: `initial_obarray` / the `Vobarray` variable
+    /// (which becomes a real Lisp variable in Phase 2).
+    pub fn initial_obarray(&self) -> LispObject {
+        self.initial_obarray
+    }
+
+    // ----------------------------------------------------------------
+    // Interning. C: src/lread.c.
+    // ----------------------------------------------------------------
+
+    /// C: `oblookup`, src/lread.c. NAME is compared by byte length,
+    /// char length, and bytes — so a unibyte and a multibyte symbol name
+    /// with identical bytes but different char counts are distinct,
+    /// exactly as in C.
+    pub fn oblookup_in(
+        &self,
+        obarray: LispObject,
+        name_bytes: &[u8],
+        nchars: usize,
+    ) -> ObLookup {
+        let oa = self.obarray(obarray);
+        let bucket = oa.index_for(name_bytes);
+        let head = oa.buckets[bucket];
+        if head.is_symbol() {
+            let mut cur = head.symbol_idx();
+            loop {
+                let sym = self.symbols.get(cur.0);
+                let name = self.strings.get(sym.name.string_idx().0);
+                if name.nbytes() == name_bytes.len()
+                    && name.nchars() == nchars
+                    && name.bytes() == name_bytes
+                {
+                    return ObLookup::Found {
+                        symbol: LispObject::from_symbol_index(cur),
+                        bucket,
+                    };
+                }
+                match sym.next {
+                    Some(next) => cur = next,
+                    None => break,
+                }
+            }
+        }
+        ObLookup::NotFound { bucket }
+    }
+
+    /// C: `intern_sym`, src/lread.c — insert SYM at the front of BUCKET.
+    fn intern_sym(&mut self, sym: LispObject, obarray: LispObject, bucket: usize) -> LispObject {
+        let in_initial = obarray == self.initial_obarray;
+        let sidx = sym.symbol_idx();
+
+        self.symbols.get_mut(sidx.0).interned = if in_initial {
+            Interned::InternedInInitialObarray
+        } else {
+            Interned::Interned
+        };
+
+        // C: keywords interned in the initial obarray become self-valued
+        // constants and are marked special.
+        let name = self.symbols.get(sidx.0).name;
+        let starts_with_colon = self.strings.get(name.string_idx().0).bytes().first()
+            == Some(&b':');
+        if starts_with_colon && in_initial {
+            let s = self.symbols.get_mut(sidx.0);
+            s.trapped_write = TrappedWrite::NoWrite;
+            s.declared_special = true;
+            s.value = sym;
+        }
+
+        let oa = self.obarray_mut(obarray);
+        let head = oa.buckets[bucket];
+        oa.buckets[bucket] = sym;
+        oa.count += 1;
+        let needs_grow = oa.count > oa.size();
+
+        self.symbols.get_mut(sidx.0).next =
+            if head.is_symbol() { Some(head.symbol_idx()) } else { None };
+
+        if needs_grow {
+            self.grow_obarray(obarray);
+        }
+        sym
+    }
+
+    /// C: `grow_obarray`, src/lread.c — double the bucket array and
+    /// rehash every chain (old buckets in ascending order, each chain
+    /// front-to-back, re-inserting at the front of the new bucket).
+    fn grow_obarray(&mut self, obarray: LispObject) {
+        let (old_buckets, old_bits) = {
+            let oa = self.obarray_mut(obarray);
+            let new_bits = oa.size_bits + 1;
+            // C: error ("Obarray too big") — becomes a Lisp signal in
+            // Phase 2.
+            assert!(new_bits <= OBARRAY_MAX_BITS, "Obarray too big");
+            let old = std::mem::replace(
+                &mut oa.buckets,
+                vec![LispObject::from_fixnum(0); 1usize << new_bits],
+            );
+            let old_bits = oa.size_bits;
+            oa.size_bits = new_bits;
+            (old, old_bits)
+        };
+        let _ = old_bits;
+
+        for head in old_buckets {
+            if !head.is_symbol() {
+                continue;
+            }
+            let mut cur = Some(head.symbol_idx());
+            while let Some(sidx) = cur {
+                let next = self.symbols.get(sidx.0).next;
+                let name = self.symbols.get(sidx.0).name;
+                let bucket = {
+                    let name_bytes = self.strings.get(name.string_idx().0).bytes();
+                    // Borrow gymnastics: compute index before taking the
+                    // obarray mutably.
+                    self.obarray(obarray).index_for(name_bytes)
+                };
+                let prev_head = {
+                    let oa = self.obarray_mut(obarray);
+                    std::mem::replace(
+                        &mut oa.buckets[bucket],
+                        LispObject::from_symbol_index(sidx),
+                    )
+                };
+                self.symbols.get_mut(sidx.0).next = if prev_head.is_symbol() {
+                    Some(prev_head.symbol_idx())
+                } else {
+                    None
+                };
+                cur = next;
+            }
+        }
+    }
+
+    /// C: `Fintern` (via `intern_driver`), src/lread.c, for the common
+    /// case of a Rust string in the initial obarray.
+    /// (Symbol shorthands — `oblookup_considering_shorthand` — are reader
+    /// machinery and arrive with Phase 1.)
+    pub fn intern(&mut self, name: &str) -> LispObject {
+        self.intern_in(self.initial_obarray, name)
+    }
+
+    /// C: `Fintern` with an explicit obarray.
+    pub fn intern_in(&mut self, obarray: LispObject, name: &str) -> LispObject {
+        match self.oblookup_in(obarray, name.as_bytes(), name.chars().count()) {
+            ObLookup::Found { symbol, .. } => symbol,
+            ObLookup::NotFound { bucket } => {
+                // C: intern_driver — make the name string, the symbol,
+                // then intern_sym.
+                let string = self.make_string(name);
+                let sym = self.make_symbol(string);
+                self.intern_sym(sym, obarray, bucket)
+            }
+        }
+    }
+
+    /// C: `Fintern_soft`, src/lread.c, NAME given as a Rust string:
+    /// the interned symbol or `Qnil`.
+    pub fn intern_soft(&self, name: &str) -> LispObject {
+        self.intern_soft_in(self.initial_obarray, name)
+    }
+
+    pub fn intern_soft_in(&self, obarray: LispObject, name: &str) -> LispObject {
+        match self.oblookup_in(obarray, name.as_bytes(), name.chars().count()) {
+            ObLookup::Found { symbol, .. } => symbol,
+            ObLookup::NotFound { .. } => Qnil,
+        }
+    }
+
+    /// C: `Fintern_soft` with a symbol argument: that exact symbol if it
+    /// is the one interned under its name, else nil.
+    pub fn intern_soft_symbol(&self, symbol: LispObject) -> LispObject {
+        let name = self.symbol(symbol).name;
+        let (bytes, nchars) = {
+            let s = self.string(name);
+            (s.bytes().to_vec(), s.nchars())
+        };
+        match self.oblookup_in(self.initial_obarray, &bytes, nchars) {
+            ObLookup::Found { symbol: found, .. } if found == symbol => symbol,
+            _ => Qnil,
+        }
+    }
+
+    /// C: `Funintern`, src/lread.c. NAME is a symbol or a string handle;
+    /// returns true iff a symbol was removed. When NAME is a symbol, only
+    /// that exact symbol is removed. The removed symbol's `next` link is
+    /// left stale, exactly as in C (see `Symbol::next`).
+    pub fn unintern(&mut self, name: LispObject, obarray: LispObject) -> bool {
+        let string = if name.is_symbol() {
+            self.symbol(name).name
+        } else {
+            assert!(name.is_string(), "unintern: NAME must be a symbol or string");
+            name
+        };
+        let (bytes, nchars) = {
+            let s = self.string(string);
+            (s.bytes().to_vec(), s.nchars())
+        };
+
+        let (sym, bucket) = match self.oblookup_in(obarray, &bytes, nchars) {
+            ObLookup::NotFound { .. } => return false,
+            ObLookup::Found { symbol, bucket } => (symbol, bucket),
+        };
+        // C: "If arg was a symbol, don't delete anything but that symbol
+        // itself."
+        if name.is_symbol() && name != sym {
+            return false;
+        }
+
+        let sidx = sym.symbol_idx();
+        self.symbols.get_mut(sidx.0).interned = Interned::Uninterned;
+
+        let head = self.obarray(obarray).buckets[bucket];
+        debug_assert!(head.is_symbol());
+        if head == sym {
+            let next = self.symbols.get(sidx.0).next;
+            self.obarray_mut(obarray).buckets[bucket] = match next {
+                Some(n) => LispObject::from_symbol_index(n),
+                None => LispObject::from_fixnum(0),
+            };
+        } else {
+            let mut prev = head.symbol_idx();
+            loop {
+                let next = self.symbols.get(prev.0).next.expect("chain must contain symbol");
+                if next == sidx {
+                    self.symbols.get_mut(prev.0).next = self.symbols.get(sidx.0).next;
+                    break;
+                }
+                prev = next;
+            }
+        }
+        self.obarray_mut(obarray).count -= 1;
+        true
+    }
+
+    /// Convenience for tests: unintern by Rust string from an obarray.
+    pub fn unintern_name(&mut self, name: &str, obarray: LispObject) -> bool {
+        let string = self.make_string(name);
+        self.unintern(string, obarray)
+    }
+
+    /// All symbols of OBARRAY in iteration order. C: `DOOBARRAY` /
+    /// `map_obarray` (src/lisp.h, src/lread.c): buckets in ascending
+    /// index order, each chain front to back. This is `mapatoms` order.
+    pub fn obarray_symbols(&self, obarray: LispObject) -> Vec<LispObject> {
+        let mut result = Vec::new();
+        let oa = self.obarray(obarray);
+        for &head in &oa.buckets {
+            if !head.is_symbol() {
+                continue;
+            }
+            let mut cur = Some(head.symbol_idx());
+            while let Some(sidx) = cur {
+                result.push(LispObject::from_symbol_index(sidx));
+                cur = self.symbols.get(sidx.0).next;
+            }
+        }
+        result
+    }
+
+    /// Bucket-by-bucket view, including empty buckets.
+    /// C: `Finternal__obarray_buckets`, src/lread.c (chain order).
+    pub fn obarray_buckets(&self, obarray: LispObject) -> Vec<Vec<LispObject>> {
+        let oa = self.obarray(obarray);
+        let mut result = Vec::with_capacity(oa.size());
+        for &head in &oa.buckets {
+            let mut bucket = Vec::new();
+            let mut cur = if head.is_symbol() { Some(head.symbol_idx()) } else { None };
+            while let Some(sidx) = cur {
+                bucket.push(LispObject::from_symbol_index(sidx));
+                cur = self.symbols.get(sidx.0).next;
+            }
+            result.push(bucket);
+        }
+        result
+    }
+
+    // ----------------------------------------------------------------
+    // GC roots.
+    // ----------------------------------------------------------------
+
+    /// Protect OBJ across future safepoints. Pops must balance pushes
+    /// (C's dynamic-extent GCPRO discipline, made explicit).
+    pub fn push_root(&mut self, obj: LispObject) {
+        self.roots.push(obj);
+    }
+
+    pub fn pop_root(&mut self) -> LispObject {
+        self.roots.pop().expect("pop_root on empty root stack")
+    }
+
+    pub fn root_depth(&self) -> usize {
+        self.roots.len()
+    }
+
+    // ----------------------------------------------------------------
+    // Garbage collection. C: garbage_collect / process_mark_stack /
+    // sweep, src/alloc.c.
+    // ----------------------------------------------------------------
+
+    /// C: `maybe_gc`, src/lisp.h — collect iff enough has been consed.
+    /// This is the only place collection happens implicitly; call it at
+    /// safepoints only.
+    pub fn maybe_gc(&mut self) {
+        if self.consing_until_gc < 0 {
+            self.garbage_collect();
+        }
+    }
+
+    /// C: `garbage_collect`, src/alloc.c.
+    pub fn garbage_collect(&mut self) -> GcStats {
+        // --- Mark. Roots per visit_static_gc_roots: every builtin
+        // symbol (lispsym), the staticpro'd initial obarray, and our
+        // explicit root stack (in place of the conservative stack scan).
+        let mut worklist: Vec<LispObject> = Vec::with_capacity(self.roots.len() + 8);
+        for i in 0..N_BUILTIN_SYMBOLS {
+            worklist.push(LispObject::from_symbol_index(SymbolIdx(i as u32)));
+        }
+        worklist.push(self.initial_obarray);
+        worklist.extend_from_slice(&self.roots);
+        self.mark(worklist);
+
+        // --- Sweep.
+        let stats = GcStats {
+            freed_conses: self.conses.sweep(),
+            freed_symbols: self.symbols.sweep(),
+            freed_strings: self.strings.sweep(),
+            freed_vectors: self.vectors.sweep(),
+            freed_floats: self.floats.sweep(),
+        };
+
+        // Builtins are roots, so they can never be swept.
+        debug_assert!((0..N_BUILTIN_SYMBOLS).all(|i| self.symbols.is_live(i as u32)));
+
+        self.consing_until_gc = self.gc_cons_threshold;
+        self.gcs_done += 1;
+        stats
+    }
+
+    /// C: `process_mark_stack`, src/alloc.c — iterative marking with an
+    /// explicit worklist (no recursion, so arbitrarily deep structures
+    /// are safe).
+    fn mark(&mut self, mut worklist: Vec<LispObject>) {
+        while let Some(obj) = worklist.pop() {
+            match obj.xtype() {
+                LispType::Fixnum => {}
+
+                LispType::Cons => {
+                    let idx = obj.cons_idx().0;
+                    if !self.conses.is_marked(idx) {
+                        self.conses.set_mark(idx);
+                        let cons = *self.conses.get(idx);
+                        // C skips pushing a nil cdr; pure optimization,
+                        // kept for symmetry with the source.
+                        if !cons.cdr.is_nil() {
+                            worklist.push(cons.cdr);
+                        }
+                        worklist.push(cons.car);
+                    }
+                }
+
+                LispType::Float => {
+                    self.floats.set_mark(obj.float_idx().0);
+                }
+
+                LispType::String => {
+                    // Strings have no Lisp children yet (text-property
+                    // intervals are Phase 3).
+                    self.strings.set_mark(obj.string_idx().0);
+                }
+
+                LispType::Symbol => {
+                    // C marks the whole bucket chain from here (the
+                    // `nextsym` loop in process_mark_stack).
+                    let mut sidx = obj.symbol_idx();
+                    loop {
+                        if self.symbols.is_marked(sidx.0) {
+                            break;
+                        }
+                        self.symbols.set_mark(sidx.0);
+                        let (name, value, function, plist, next) = {
+                            let s = self.symbols.get(sidx.0);
+                            (s.name, s.value, s.function, s.plist, s.next)
+                        };
+                        worklist.push(function);
+                        worklist.push(plist);
+                        // C: SYMBOL_PLAINVAL case.
+                        worklist.push(value);
+                        // C marks the name string directly rather than
+                        // pushing it (strings are leaves).
+                        self.strings.set_mark(name.string_idx().0);
+                        match next {
+                            Some(n) => sidx = n,
+                            None => break,
+                        }
+                    }
+                }
+
+                LispType::Vectorlike => {
+                    let vidx = obj.vector_idx().0;
+                    if !self.vectors.is_marked(vidx) {
+                        self.vectors.set_mark(vidx);
+                        // Push children one by one to keep borrows local.
+                        let len = match self.vectors.get(vidx) {
+                            Vectorlike::Normal(v) => v.len(),
+                            Vectorlike::Obarray(o) => o.buckets.len(),
+                        };
+                        for k in 0..len {
+                            let child = match self.vectors.get(vidx) {
+                                Vectorlike::Normal(v) => v[k],
+                                // C: PVEC_OBARRAY pushes every bucket;
+                                // fixnum-0 entries are no-ops when popped.
+                                Vectorlike::Obarray(o) => o.buckets[k],
+                            };
+                            worklist.push(child);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Live-object counts for tests and future `garbage-collect` stats.
+    pub fn live_conses(&self) -> usize {
+        self.conses.live_count()
+    }
+    pub fn live_symbols(&self) -> usize {
+        self.symbols.live_count()
+    }
+    pub fn live_strings(&self) -> usize {
+        self.strings.live_count()
+    }
+    pub fn live_vectors(&self) -> usize {
+        self.vectors.live_count()
+    }
+    pub fn live_floats(&self) -> usize {
+        self.floats.live_count()
+    }
+}

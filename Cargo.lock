@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "emacs_src_rust"
-version = "0.1.0"
+name = "lisp-core"
+version = "0.0.1"
