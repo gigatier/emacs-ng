@@ -5,3 +5,10 @@ version = 4
 [[package]]
 name = "lisp-core"
 version = "0.0.1"
+
+[[package]]
+name = "reader"
+version = "0.0.1"
+dependencies = [
+ "lisp-core",
+]

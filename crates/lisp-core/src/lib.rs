@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod arena;
+pub mod character;
 mod cons;
 mod heap;
 mod obarray;
@@ -35,5 +36,8 @@ pub use object::{
     MOST_POSITIVE_FIXNUM,
 };
 pub use string::LispString;
-pub use symbol::{Interned, Symbol, TrappedWrite, Qnil, Qt, Qunbound};
+pub use symbol::{
+    Interned, Symbol, TrappedWrite, Qbackquote, Qcomma, Qcomma_at, Qfunction, Qnil, Qquote, Qt,
+    Qunbound,
+};
 pub use vector::Vectorlike;

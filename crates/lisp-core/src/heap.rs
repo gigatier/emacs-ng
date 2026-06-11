@@ -211,6 +211,7 @@ impl Heap {
             nchars: bytes.len(),
             data: bytes.to_vec(),
             multibyte: false,
+            props: Vec::new(),
         });
         LispObject::from_string_index(crate::object::StringIdx(idx))
     }
@@ -224,8 +225,26 @@ impl Heap {
             nchars,
             data: bytes,
             multibyte: true,
+            props: Vec::new(),
         });
         LispObject::from_string_index(crate::object::StringIdx(idx))
+    }
+
+    /// C: `make_specified_string`, src/alloc.c — bytes plus an explicit
+    /// char count and multibyte flag (the reader's workhorse). As in C,
+    /// a unibyte string's char count is its byte count regardless of the
+    /// NCHARS argument.
+    pub fn make_specified_string(
+        &mut self,
+        bytes: &[u8],
+        nchars: usize,
+        multibyte: bool,
+    ) -> LispObject {
+        if multibyte {
+            self.make_multibyte_string(bytes.to_vec(), nchars)
+        } else {
+            self.make_unibyte_string(bytes)
+        }
     }
 
     /// C: `make_vector` / `Fmake_vector`, src/alloc.c.
@@ -340,6 +359,96 @@ impl Heap {
             Vectorlike::Normal(v) => v[i] = value,
             other => panic!("vector_set on pseudovector {other:?}"),
         }
+    }
+
+    /// C: `XVECTOR`-level access to a vectorlike's payload (the printer
+    /// and GC dispatch on the pseudovector type this way).
+    pub fn vectorlike(&self, obj: LispObject) -> &Vectorlike {
+        self.vectors.get(obj.vector_idx().0)
+    }
+
+    /// C: `Fset_text_properties`, src/textprop.c — the minimal slice the
+    /// reader's `#(...)` syntax needs (see `LispString::props`). Replaces
+    /// the properties of chars [BEG, END): existing intervals are split
+    /// at the boundaries; a nil PLIST just removes. Panics like the C
+    /// signals on bad ranges or an odd-length plist (Phase 2 turns these
+    /// into conditions); returns Err strings until then.
+    pub fn set_text_properties(
+        &mut self,
+        string: LispObject,
+        beg: usize,
+        end: usize,
+        plist: LispObject,
+    ) -> Result<(), String> {
+        // C: validate_plist — pairs counted by a do/while, so a dotted
+        // tail after an even run is accepted, and a non-list PLIST is
+        // wrapped as (PLIST nil).
+        let plist = if plist.is_nil() {
+            plist
+        } else if plist.is_cons() {
+            let mut tail = plist;
+            loop {
+                tail = self.cdr(tail);
+                if !tail.is_cons() {
+                    return Err("Odd length text property list".into());
+                }
+                tail = self.cdr(tail);
+                if !tail.is_cons() {
+                    break;
+                }
+            }
+            plist
+        } else {
+            // C: return list2 (list, Qnil).
+            let tail = self.cons(Qnil, Qnil);
+            self.cons(plist, tail)
+        };
+        // A dotted tail survives validate_plist (its do/while only counts
+        // pairs) but the property machinery walks plists properly and
+        // signals; oracle: reading #("ab" 0 2 (x 1 . y)) errors
+        // "Wrong type argument: listp, y".
+        let mut tail = plist;
+        while tail.is_cons() {
+            tail = self.cdr(tail);
+        }
+        if !tail.is_nil() {
+            return Err("Wrong type argument: listp".into());
+        }
+
+        let len = self.string(string).nchars();
+        if beg > end || end > len {
+            return Err(format!("Args out of range: {beg}, {end}"));
+        }
+        if beg == end {
+            return Ok(());
+        }
+
+        let s = self.strings.get_mut(string.string_idx().0);
+        let mut new: Vec<(usize, usize, LispObject)> = Vec::with_capacity(s.props.len() + 1);
+        let mut inserted = false;
+        for &(is, ie, ip) in &s.props {
+            // Pieces strictly before the new range.
+            if is < beg {
+                new.push((is, ie.min(beg), ip));
+            }
+            // Insert the new interval once we're past its start.
+            if !inserted && ie > beg {
+                if !plist.is_nil() {
+                    new.push((beg, end, plist));
+                }
+                inserted = true;
+            }
+            // Pieces strictly after the new range.
+            if ie > end {
+                new.push((end.max(is), ie, ip));
+            }
+        }
+        if !inserted && !plist.is_nil() {
+            new.push((beg, end, plist));
+        }
+        new.sort_by_key(|&(s, _, _)| s);
+        s.props = new;
+        Ok(())
     }
 
     /// C: `OBARRAYP` + `XOBARRAY`, src/lisp.h.
@@ -508,6 +617,27 @@ impl Heap {
                 // C: intern_driver — make the name string, the symbol,
                 // then intern_sym.
                 let string = self.make_string(name);
+                let sym = self.make_symbol(string);
+                self.intern_sym(sym, obarray, bucket)
+            }
+        }
+    }
+
+    /// C: the `intern_driver` path of `read0`'s symbol case, src/lread.c —
+    /// intern by raw name bytes with explicit char count and
+    /// multibyteness. Used by the reader, which may produce symbol names
+    /// containing any bytes.
+    pub fn intern_bytes_in(
+        &mut self,
+        obarray: LispObject,
+        name_bytes: &[u8],
+        nchars: usize,
+        multibyte: bool,
+    ) -> LispObject {
+        match self.oblookup_in(obarray, name_bytes, nchars) {
+            ObLookup::Found { symbol, .. } => symbol,
+            ObLookup::NotFound { bucket } => {
+                let string = self.make_specified_string(name_bytes, nchars, multibyte);
                 let sym = self.make_symbol(string);
                 self.intern_sym(sym, obarray, bucket)
             }
@@ -724,9 +854,15 @@ impl Heap {
                 }
 
                 LispType::String => {
-                    // Strings have no Lisp children yet (text-property
-                    // intervals are Phase 3).
-                    self.strings.set_mark(obj.string_idx().0);
+                    // C: set_string_marked + mark_interval_tree.
+                    let sidx = obj.string_idx().0;
+                    if !self.strings.is_marked(sidx) {
+                        self.strings.set_mark(sidx);
+                        let nprops = self.strings.get(sidx).props.len();
+                        for k in 0..nprops {
+                            worklist.push(self.strings.get(sidx).props[k].2);
+                        }
+                    }
                 }
 
                 LispType::Symbol => {
@@ -746,9 +882,8 @@ impl Heap {
                         worklist.push(plist);
                         // C: SYMBOL_PLAINVAL case.
                         worklist.push(value);
-                        // C marks the name string directly rather than
-                        // pushing it (strings are leaves).
-                        self.strings.set_mark(name.string_idx().0);
+                        // C: set_string_marked (name) + its interval tree.
+                        worklist.push(name);
                         match next {
                             Some(n) => sidx = n,
                             None => break,

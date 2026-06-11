@@ -2,9 +2,11 @@
 
 ## Current status
 
-**Phase 0 (lisp-core) — milestone reached** (construct, intern, collect;
-tagging round-trips tested). Next: remaining Phase 0 niceties as needed,
-then Phase 1 (reader/printer).
+**Phase 1 (reader) — milestone reached**: all **106/106** files in
+`emacs/lisp/emacs-lisp/` round-trip through read→prin1 with output
+**byte-identical** to the GNU Emacs 30.2 oracle reading/printing the
+same files (`crates/reader/tests/golden_corpus.rs`). Phase 0 milestone
+previously reached. Next: Phase 2 (evaluator: eval.c, data.c, fns.c).
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
   gitignored).
@@ -117,7 +119,93 @@ doublings, interleaved uninterns):
 - Consing byte accounting approximates C's (allocator mechanics differ),
   so GC *timing* under `gc-cons-threshold` is close but not bit-identical.
 
-## Phase 1 — reader (not started)
+## Phase 1 — reader and printer [crate: reader]
+
+### Ported from lread.c (each with `/// C:` doc comments and tests)
+
+- [x] `read0` with the explicit read stack (RE_list/RE_list_dot/
+      RE_vector/RE_special/RE_numbered/RE_string_props) — deep nesting
+      cannot overflow the Rust stack, like C 29+
+- [x] Token dispatch: lists incl. dotted, vectors, strings, chars,
+      `'`/`` ` ``/`,`/`,@` via (quote/function/backquote/comma/comma-at),
+      comments, `#!` shebang, `#x #o #b #NrDIGITS` radix integers,
+      `##` empty symbol, `#:` uninterned symbols, `#_` no-shorthand
+      symbols, `#$` (nil outside load), `#N=`/`#N#` circular refs with
+      the placeholder-repurposing optimization +
+      `substitute_object_in_subtree`
+- [x] `read_symbol` path: backslash quoting, multibyte names,
+      number-vs-symbol decision via `string_to_number` prefix rule
+- [x] `read_char_escape`: named escapes, `\M-/\S-/\H-/\A-/\s-` modifier
+      chains, `\C-`/`\^` control stacking rules, 1–3 digit octal
+      (0x80–0xFF → byte8), `\xHH..` (hex-with-modifiers; 2-digit 80–FF →
+      byte8), `\uHHHH`/`\UHHHHHHHH`, `\N{U+HEX}`
+- [x] `read_char_literal` (`?` syntax incl. byte8 → raw byte value and
+      terminator checks)
+- [x] `read_string_literal`: `\s`=SPC, `\SPC`/`\LF` elision, Ctl-SPC→NUL,
+      shift-on-ASCII, meta→byte8|0x80, force_single/multibyte resolution,
+      `str_as_unibyte` downgrade, `make_specified_string`
+- [x] `string_to_number`: full state machine (LEAD_INT/TRAIL_INT/E_EXP/
+      INTOVERFLOW), "1." is an integer, `1.0e+INF`, NaN-with-payload
+      (mantissa from leading digits)
+- [x] `string_props_from_rev_list` → `#("..." BEG END PLIST ...)`;
+      `Fset_text_properties` minimal slice in lisp-core (validate_plist
+      quirks incl. (P nil) wrapping and dotted-tail acceptance-then-
+      listp-error, oracle-verified; canonical sorted non-overlapping
+      intervals, no merging even for eq plists — oracle-verified)
+
+### Ported from print.c
+
+- [x] `print_object` with the explicit print stack (PE_list/PE_rbrac/
+      PE_vector), ancestor-stack circularity backrefs (`#N`), 200-depth
+      cap, tortoise-hare circular-list tails (`. #N)`)
+- [x] `'x` / `#'x` sugar; backquote/comma printing gated on
+      `new_backquote_output` (`,x` only inside an active backquote)
+- [x] String escaping: `"` `\`, octalout for byte8 (1/2/3-digit rule
+      with following-octal-digit disambiguation), print-escape-newlines/
+      nonascii/control-characters flags
+- [x] Symbol escaping: number-confusable names (shared scanner with
+      string_to_number), leading `?`/`.`, the special-char set, `##` for
+      empty names, `#:` under print-gensym
+- [x] `float_to_string` + gnulib `dtoastr`: smallest precision ≥15 (1
+      for subnormals/zero) that round-trips, %g formatting, ".0"
+      fixups, INF/NaN-with-payload-and-sign
+- [x] print-length ("..." truncation incl. vectors) and print-level
+      ("..." for deep conses) matching C's exact placement
+- [x] `printchar`: byte8 chars emit the *internal* overlong 0xC0/0xC1
+      form on stdout (oracle-verified: `"\xff"` prints bytes `C1 BF`)
+
+### lisp-core additions for Phase 1
+
+- [x] `character.rs`: the internal multibyte encoding (`char_string`,
+      `string_char_and_length`, byte8 overlong forms, 5-byte 0xF8 form,
+      `str_as_unibyte`, `multibyte_chars_in_text`, modifier-bit consts)
+- [x] Builtins: Qquote, Qfunction, Qbackquote, Qcomma, Qcomma_at
+- [x] `make_specified_string`, `intern_bytes_in`, `vectorlike` accessor
+- [x] `LispString.props` interval stand-in + GC tracing of plists
+      (replaces "strings are leaves"; symbol names traced through too)
+
+### Differential coverage (oracle = GNU Emacs 30.2)
+
+- `golden_corpus.rs`: 106/106 emacs-lisp/ files byte-identical;
+  self-round-trip idempotence; whole-corpus single-heap GC stress
+- `differential.rs`: ~200 edge forms (numbers/floats incl. NaN payloads
+  & extreme exponents, char modifier chains, string escapes, symbol
+  escaping, quote family, circular labels, propertized strings) +
+  print-length/level flag combinations
+
+### Deferred within Phase 1 (corpus-free; explicit errors)
+
+- `#s(...)` records & hash-table literals (need record/hash types).
+- `#^[...]` char-tables, `#&N` bool-vectors, `#[...]` byte-code objects.
+- `#@N` lazy doc strings (.elc only) and `load`-time machinery.
+- `\N{CHARACTER NAME}` (needs the Unicode name table; `\N{U+HEX}` works).
+- Bignum literals (fixnum-overflow reads error; Phase 2).
+- Symbol shorthands (`read-symbol-shorthands`).
+- `print-circle` labeling (`print_preprocess`) — needs hash tables;
+  the default print-circle-nil behaviors (backrefs, cyclic tails) are
+  implemented and oracle-verified.
+- Error-path *transcripts* are not byte-compared (Phase 2 conditions);
+  error/no-error parity is tested where the oracle accepts/rejects.
 
 ## Phase 2..7 — not started
 

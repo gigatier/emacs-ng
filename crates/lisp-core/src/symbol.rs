@@ -91,6 +91,12 @@ builtin_symbols! {
     (Qnil, 0, "nil"),
     (Qt, 1, "t"),
     (Qunbound, 2, "unbound"),
+    // Reader/printer symbols (C: DEFSYMs in syms_of_lread / syms_of_print).
+    (Qquote, 3, "quote"),
+    (Qfunction, 4, "function"),
+    (Qbackquote, 5, "`"),
+    (Qcomma, 6, ","),
+    (Qcomma_at, 7, ",@"),
 }
 
 /// Number of builtin symbols; the first `N_BUILTIN_SYMBOLS` arena slots
@@ -113,6 +119,7 @@ mod tests {
         assert_eq!(Qnil.symbol_idx(), SymbolIdx(0));
         assert_eq!(Qt.symbol_idx(), SymbolIdx(1));
         assert_eq!(Qunbound.symbol_idx(), SymbolIdx(2));
-        assert_eq!(N_BUILTIN_SYMBOLS, 3);
+        assert_eq!(Qcomma_at.symbol_idx(), SymbolIdx(7));
+        assert_eq!(N_BUILTIN_SYMBOLS, 8);
     }
 }
