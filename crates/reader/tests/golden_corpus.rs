@@ -1,14 +1,17 @@
 //! The Phase 1 milestone test: every file in `emacs/lisp/emacs-lisp/`
 //! round-trips through read→prin1 with byte-identical output to the
 //! GNU Emacs 30.2 oracle reading and printing the same file.
+//!
+//! The oracle is located by the `test-oracle` crate. An absent oracle
+//! makes the differential test FAIL (never silently pass);
+//! `EMACS_ORACLE=skip` is the explicit opt-out. The two oracle-free
+//! tests below only need the reference corpus.
 
 use std::path::PathBuf;
-use std::process::Command;
 
 use lisp_core::Heap;
-use reader::{prin1_to_bytes, read_all_forms, PrintFlags};
-
-const ORACLE: &str = "/opt/homebrew/opt/emacs/bin/emacs";
+use reader::{PrintFlags, prin1_to_bytes, read_all_forms};
+use test_oracle::Oracle;
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../emacs/lisp/emacs-lisp")
@@ -24,7 +27,7 @@ fn corpus_files() -> Vec<PathBuf> {
     files
 }
 
-fn oracle_print_file(path: &std::path::Path) -> Vec<u8> {
+fn oracle_print_file(oracle: &Oracle, path: &std::path::Path) -> Vec<u8> {
     let program = format!(
         r#"(with-temp-buffer
   (insert-file-contents {:?})
@@ -35,17 +38,7 @@ fn oracle_print_file(path: &std::path::Path) -> Vec<u8> {
       (end-of-file nil))))"#,
         path.to_str().unwrap()
     );
-    let out = Command::new(ORACLE)
-        .args(["-Q", "--batch", "--eval", &program])
-        .output()
-        .expect("oracle run");
-    assert!(
-        out.status.success(),
-        "oracle failed on {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    out.stdout
+    oracle.eval_stdout(&program)
 }
 
 fn ours_print_source(src: &str) -> Result<Vec<u8>, String> {
@@ -65,12 +58,15 @@ fn first_difference(a: &[u8], b: &[u8]) -> usize {
 
 #[test]
 fn corpus_round_trips_against_oracle() {
-    if !std::path::Path::new(ORACLE).exists() {
-        eprintln!("SKIP: oracle {ORACLE} not present");
+    let Some(oracle) = test_oracle::oracle() else {
         return;
-    }
+    };
     let files = corpus_files();
-    assert!(files.len() > 100, "corpus unexpectedly small: {}", files.len());
+    assert!(
+        files.len() > 100,
+        "corpus unexpectedly small: {}",
+        files.len()
+    );
 
     let mut failures: Vec<String> = Vec::new();
     let mut passed = 0usize;
@@ -93,24 +89,28 @@ fn corpus_round_trips_against_oracle() {
                 continue;
             }
         };
-        let oracle = oracle_print_file(path);
+        let expected = oracle_print_file(&oracle, path);
 
-        if ours == oracle {
+        if ours == expected {
             passed += 1;
         } else {
-            let at = first_difference(&ours, &oracle);
+            let at = first_difference(&ours, &expected);
             let lo = at.saturating_sub(60);
-            let ours_ctx = String::from_utf8_lossy(&ours[lo..(at + 60).min(ours.len())])
-                .into_owned();
-            let oracle_ctx = String::from_utf8_lossy(&oracle[lo..(at + 60).min(oracle.len())])
-                .into_owned();
+            let ours_ctx =
+                String::from_utf8_lossy(&ours[lo..(at + 60).min(ours.len())]).into_owned();
+            let oracle_ctx =
+                String::from_utf8_lossy(&expected[lo..(at + 60).min(expected.len())]).into_owned();
             failures.push(format!(
                 "{name}: differs at byte {at}\n    ours:   ...{ours_ctx}...\n    oracle: ...{oracle_ctx}..."
             ));
         }
     }
 
-    eprintln!("corpus: {passed}/{} files byte-identical", files.len());
+    eprintln!(
+        "corpus: {passed}/{} files byte-identical vs {}",
+        files.len(),
+        oracle.path().display()
+    );
     assert!(
         failures.is_empty(),
         "{} corpus files diverge:\n{}",
@@ -123,10 +123,11 @@ fn corpus_round_trips_against_oracle() {
 fn corpus_self_round_trip_is_idempotent() {
     // No oracle needed: print(read(print(read(file)))) == print(read(file)).
     let dir = corpus_dir();
-    if !dir.exists() {
-        eprintln!("SKIP: corpus not present");
-        return;
-    }
+    assert!(
+        dir.exists(),
+        "reference corpus {} missing (clone GNU Emacs at tag emacs-30.2 into ./emacs)",
+        dir.display()
+    );
     for path in corpus_files() {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let Ok(src) = String::from_utf8(std::fs::read(&path).unwrap()) else {
@@ -157,10 +158,11 @@ fn corpus_self_round_trip_is_idempotent() {
 fn whole_corpus_reads_with_one_shared_heap() {
     // Stress interning + allocation volume: all 106 files into one heap.
     let dir = corpus_dir();
-    if !dir.exists() {
-        eprintln!("SKIP: corpus not present");
-        return;
-    }
+    assert!(
+        dir.exists(),
+        "reference corpus {} missing (clone GNU Emacs at tag emacs-30.2 into ./emacs)",
+        dir.display()
+    );
     let mut heap = Heap::new();
     let mut forms_total = 0usize;
     for path in corpus_files() {

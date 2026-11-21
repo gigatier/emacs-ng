@@ -6,13 +6,11 @@
 //! `DOOBARRAY`/`mapatoms` iteration order must all match the real Emacs
 //! bucket-for-bucket, or these comparisons diverge.
 //!
-//! Skipped (with a note) when the pinned oracle binary is absent.
-
-use std::process::Command;
+//! The oracle is located by the `test-oracle` crate. An absent oracle
+//! makes these tests FAIL (never silently pass); `EMACS_ORACLE=skip` is
+//! the explicit opt-out.
 
 use lisp_core::Heap;
-
-const ORACLE: &str = "/opt/homebrew/opt/emacs/bin/emacs";
 
 /// Adversarial name set: empty, 1-byte, exactly-8-byte, 9..63-byte
 /// (word loop with step 8), >64-byte (step > 8), shared prefixes,
@@ -57,23 +55,6 @@ fn test_names() -> Vec<String> {
     names
 }
 
-fn oracle_available() -> bool {
-    std::path::Path::new(ORACLE).exists()
-}
-
-fn run_oracle(program: &str) -> String {
-    let out = Command::new(ORACLE)
-        .args(["-Q", "--batch", "--eval", program])
-        .output()
-        .expect("failed to run oracle emacs");
-    assert!(
-        out.status.success(),
-        "oracle emacs failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).expect("oracle output not UTF-8")
-}
-
 fn elisp_name_list(names: &[String]) -> String {
     let quoted: Vec<String> = names
         .iter()
@@ -96,10 +77,9 @@ fn build_ours(names: &[String]) -> (Heap, lisp_core::LispObject) {
 
 #[test]
 fn mapatoms_iteration_order_matches_oracle() {
-    if !oracle_available() {
-        eprintln!("SKIP: oracle {ORACLE} not present");
+    let Some(oracle) = test_oracle::oracle() else {
         return;
-    }
+    };
     let names = test_names();
     let program = format!(
         r#"(let ((coding-system-for-write 'utf-8-unix)
@@ -110,7 +90,8 @@ fn mapatoms_iteration_order_matches_oracle() {
     (dolist (n (nreverse r)) (princ n) (terpri))))"#,
         names = elisp_name_list(&names)
     );
-    let oracle_order: Vec<String> = run_oracle(&program)
+    let oracle_order: Vec<String> = oracle
+        .eval_string(&program)
         .split('\n')
         .map(str::to_string)
         .collect();
@@ -124,15 +105,17 @@ fn mapatoms_iteration_order_matches_oracle() {
         .map(|&s| heap.symbol_name(s).to_string())
         .collect();
 
-    assert_eq!(ours, oracle_order, "mapatoms order must match GNU Emacs 30.2");
+    assert_eq!(
+        ours, oracle_order,
+        "mapatoms order must match GNU Emacs 30.2"
+    );
 }
 
 #[test]
 fn bucket_layout_matches_oracle_exactly() {
-    if !oracle_available() {
-        eprintln!("SKIP: oracle {ORACLE} not present");
+    let Some(oracle) = test_oracle::oracle() else {
         return;
-    }
+    };
     let names = test_names();
     // One line per bucket (empty line = empty bucket), symbols in chain
     // order separated by spaces. internal--obarray-buckets returns chain
@@ -147,7 +130,7 @@ fn bucket_layout_matches_oracle_exactly() {
     (terpri)))"#,
         names = elisp_name_list(&names)
     );
-    let oracle_out = run_oracle(&program);
+    let oracle_out = oracle.eval_string(&program);
     let oracle_buckets: Vec<&str> = {
         let mut v: Vec<&str> = oracle_out.split('\n').collect();
         assert_eq!(v.pop(), Some(""), "trailing newline");
@@ -179,10 +162,9 @@ fn bucket_layout_matches_oracle_exactly() {
 
 #[test]
 fn unintern_then_layout_still_matches_oracle() {
-    if !oracle_available() {
-        eprintln!("SKIP: oracle {ORACLE} not present");
+    let Some(oracle) = test_oracle::oracle() else {
         return;
-    }
+    };
     let names = test_names();
     // Unintern a third of the names (every 3rd), then compare the final
     // bucket layout: exercises Funintern's chain surgery against C's.
@@ -200,7 +182,7 @@ fn unintern_then_layout_still_matches_oracle() {
     (terpri)))"#,
         names = elisp_name_list(&names)
     );
-    let oracle_out = run_oracle(&program);
+    let oracle_out = oracle.eval_string(&program);
     let oracle_buckets: Vec<&str> = {
         let mut v: Vec<&str> = oracle_out.split('\n').collect();
         assert_eq!(v.pop(), Some(""));

@@ -10,10 +10,23 @@ previously reached. Next: Phase 2 (evaluator: eval.c, data.c, fns.c).
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
   gitignored).
-- Differential-test oracle: `/opt/homebrew/opt/emacs/bin/emacs`
-  (GNU Emacs 30.2, brew keg; deliberately *not* the 31.0.50 dev build
-  that shadows it in PATH).
-- Toolchain: stable workspace layout, edition 2024.
+- Differential-test oracle: GNU Emacs **30.2**, located by
+  `crates/test-oracle` (`$EMACS_ORACLE`, then `./.oracle/bin/emacs`,
+  then the legacy brew keg, then `/nix/store/*-emacs-30.2`); only an
+  exact `GNU Emacs 30.2` `--version` is accepted. On the dev Mac the
+  brew keg is gone (brew `emacs` is 31.1 now) and the PATH `emacs` is a
+  broken 32.0.50 app build; the oracle is the nix-store 30.2 pinned as a
+  GC-rooted, gitignored `./.oracle` symlink.
+- **Re-verified 2026-11-21** with the oracle live (no SKIP lines):
+  72 tests pass, incl. 106/106 corpus files byte-identical, obarray
+  bucket layouts identical, ~200 edge forms identical. Between June and
+  this date every oracle-backed test had been silently skipping (brew
+  keg removed) while reporting `ok`; that silent-skip path no longer
+  exists.
+- Toolchain: stable workspace layout, edition 2024. `cargo fmt --check`
+  has pre-existing drift in the June sources (import ordering etc.);
+  only files touched on 2026-11-21 are fmt-clean. A formatting-only
+  commit is pending.
 
 ## Unsafe ledger
 
@@ -212,9 +225,18 @@ doublings, interleaved uninterns):
 ## Conventions log
 
 - One crate per phase; `crates/lisp-core` is Phase 0.
-- Tests: unit tests in-module; semantics tests in `crates/*/tests/`;
-  differential tests skip gracefully (with a SKIP note) if the oracle
-  binary is absent. Golden corpus directory `tests/golden/` (workspace
-  root) starts with Phase 1; format documented in its README.
-- The 31.0.50 emacs-plus build on PATH is NOT the oracle. Always use
-  `/opt/homebrew/opt/emacs/bin/emacs`.
+- Tests: unit tests in-module; semantics tests in `crates/*/tests/`.
+  Golden corpus directory `tests/golden/` (workspace root) starts with
+  Phase 1; format documented in its README.
+- **No silent skips.** Differential tests obtain the oracle via
+  `test_oracle::oracle()`, which panics with the candidates tried and
+  the fix when no GNU Emacs 30.2 is found. The only opt-out is the
+  explicit `EMACS_ORACLE=skip`, which prints a loud `SKIPPED (vacuous)`
+  line. A test that quietly returns when its oracle is missing reports
+  a vacuous pass, which is a defect, not a convention.
+- Never use the `emacs` on PATH as the oracle (it has been 31.0.50 and
+  32.0.50 dev builds). `crates/test-oracle` rejects anything that is not
+  exactly `GNU Emacs 30.2`.
+- Pin the oracle on nix with
+  `nix-store --add-root "$PWD/.oracle" -r /nix/store/<hash>-emacs-30.2`
+  so a `nix-collect-garbage` cannot remove it.

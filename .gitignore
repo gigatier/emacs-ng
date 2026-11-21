@@ -2,3 +2,5 @@
 # Read-only reference clone of GNU Emacs (pinned: emacs-30.2); not part of this repo.
 /emacs
 .DS_Store
+# Machine-local symlink to the GNU Emacs 30.2 oracle prefix (see crates/test-oracle).
+/.oracle

@@ -10,3 +10,6 @@ workspace = true
 
 [dependencies]
 lisp-core = { path = "../lisp-core" }
+
+[dev-dependencies]
+test-oracle = { path = "../test-oracle" }

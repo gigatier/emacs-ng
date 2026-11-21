@@ -5,10 +5,18 @@ version = 4
 [[package]]
 name = "lisp-core"
 version = "0.0.1"
+dependencies = [
+ "test-oracle",
+]
 
 [[package]]
 name = "reader"
 version = "0.0.1"
 dependencies = [
  "lisp-core",
+ "test-oracle",
 ]
+
+[[package]]
+name = "test-oracle"
+version = "0.0.1"

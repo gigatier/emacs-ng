@@ -1,0 +1,12 @@
+[package]
+name = "test-oracle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Test-support only: locates and drives the pinned GNU Emacs 30.2 oracle binary for differential tests."
+
+[lints]
+workspace = true
+
+[dependencies]
