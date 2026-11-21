@@ -36,8 +36,5 @@ pub use object::{
     MOST_POSITIVE_FIXNUM,
 };
 pub use string::LispString;
-pub use symbol::{
-    Interned, Symbol, TrappedWrite, Qbackquote, Qcomma, Qcomma_at, Qfunction, Qnil, Qquote, Qt,
-    Qunbound,
-};
-pub use vector::Vectorlike;
+pub use symbol::*;
+pub use vector::{Subr, Vectorlike, MANY, UNEVALLED};

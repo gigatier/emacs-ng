@@ -105,6 +105,12 @@ fn edge_cases_match_oracle() {
             // that with a ReadError — unit-tested, not byte-comparable here)
             r#"#("ab" 0 2 sym) #("éz" 0 2 (x 1)) #("" )"#,
             r#"(a #("b" 0 1 (p (q))) . #("c" 0 1 (r 2)))"#,
+            // Records and closure objects (Phase 2 object types).
+            r#"#s(foo 1 "two") #s(a) #s(nil) #s(#s(x) y) (#s(r 1) . #s(r 2))"#,
+            "#[(x) (x) (t)] #[(x) (x) (t) nil \"doc\"] #[(x) (x) (t) nil nil \"p\"]",
+            "#[nil (x) ((x . 7))] #[(a &optional b &rest c) ((list a b c)) nil]",
+            "#[257 \"\\300\\207\" [] 2] #[(x) \"\\300\\207\" [car] 3 \"doc\" nil]",
+            "#[(x) ((+ x #1=(1 2)) #1#) (t)]",
         ],
     );
 }

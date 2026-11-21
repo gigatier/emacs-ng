@@ -88,12 +88,14 @@ enum PE {
     },
     /// C: `PE_rbrac`.
     Rbrac,
-    /// C: `PE_vector`.
+    /// C: `PE_vector` — also used for records (`#s(`…`)`) and closures
+    /// (`#[`…`]`), which differ only in their brackets.
     Vector {
         obj: LispObject,
         idx: usize,
         size: usize,
         truncated: bool,
+        close: &'static str,
     },
 }
 
@@ -260,16 +262,24 @@ impl<'h> Printer<'h> {
 
                     LispType::Vectorlike => {
                         enum Kind {
-                            Vector(usize),
+                            /// size, opening bracket, closing bracket
+                            Vector(usize, &'static str, &'static str),
                             Obarray(usize),
+                            Subr(&'static str),
                         }
                         let kind = match self.heap.vectorlike(obj) {
-                            Vectorlike::Normal(v) => Kind::Vector(v.len()),
+                            // C: print_stack_push_vector ("[", "]", ...)
+                            Vectorlike::Normal(v) => Kind::Vector(v.len(), "[", "]"),
+                            // C: PVEC_RECORD → ("#s(", ")")
+                            Vectorlike::Record(v) => Kind::Vector(v.len(), "#s(", ")"),
+                            // C: PVEC_CLOSURE → ("#[", "]")
+                            Vectorlike::Closure(v) => Kind::Vector(v.len(), "#[", "]"),
                             Vectorlike::Obarray(o) => Kind::Obarray(o.count()),
+                            Vectorlike::Subr(s) => Kind::Subr(s.name),
                         };
                         match kind {
-                            Kind::Vector(size) => {
-                                self.print_str("[");
+                            Kind::Vector(size, open, close) => {
+                                self.print_str(open);
                                 let print_size = match self.flags.length {
                                     Some(l) if l >= 0 && (l as usize) < size => l as usize,
                                     _ => size,
@@ -280,12 +290,20 @@ impl<'h> Printer<'h> {
                                     idx: 0,
                                     size: print_size,
                                     truncated: print_size < size,
+                                    close,
                                 });
                                 // goto next_obj
                             }
                             Kind::Obarray(count) => {
                                 // C: print_vectorlike_unreadable, PVEC_OBARRAY.
                                 self.print_str(&format!("#<obarray n={count}>"));
+                                self.depth -= 1;
+                            }
+                            Kind::Subr(name) => {
+                                // C: print_vectorlike_unreadable, PVEC_SUBR.
+                                self.print_str("#<subr ");
+                                self.print_str(name);
+                                self.print_str(">");
                                 self.depth -= 1;
                             }
                         }
@@ -311,6 +329,7 @@ impl<'h> Printer<'h> {
                         idx,
                         size,
                         truncated,
+                        close,
                     } => {
                         if idx >= size {
                             if truncated {
@@ -319,7 +338,7 @@ impl<'h> Printer<'h> {
                                 }
                                 self.print_str("...");
                             }
-                            self.print_str("]");
+                            self.print_str(close);
                             self.depth -= 1;
                             continue; // keep unwinding
                         }
@@ -332,6 +351,7 @@ impl<'h> Printer<'h> {
                             idx: idx + 1,
                             size,
                             truncated,
+                            close,
                         });
                         obj = elem;
                         continue 'print_obj;

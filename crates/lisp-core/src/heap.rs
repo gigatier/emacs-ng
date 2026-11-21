@@ -27,9 +27,10 @@ use crate::obarray::{Obarray, INITIAL_OBARRAY_BITS, OBARRAY_MAX_BITS};
 use crate::object::{LispObject, LispType, SymbolIdx};
 use crate::string::LispString;
 use crate::symbol::{
-    Interned, Symbol, TrappedWrite, BUILTIN_SYMBOL_NAMES, N_BUILTIN_SYMBOLS, Qnil, Qt, Qunbound,
+    Interned, Redirect, Symbol, TrappedWrite, BUILTIN_SYMBOL_NAMES, N_BUILTIN_SYMBOLS, Qnil, Qt,
+    Qunbound,
 };
-use crate::vector::Vectorlike;
+use crate::vector::{Subr, Vectorlike};
 
 /// C: `GC_DEFAULT_THRESHOLD` (`100000 * word_size`), src/alloc.c.
 pub const GC_DEFAULT_THRESHOLD: i64 = 100_000 * 8;
@@ -123,6 +124,7 @@ impl Heap {
             let idx = heap.symbols.alloc(Symbol {
                 name: name_handle,
                 value: Qunbound,
+                redirect: Redirect::PlainVal,
                 function: Qnil,
                 plist: Qnil,
                 next: None,
@@ -262,6 +264,33 @@ impl Heap {
         LispObject::from_vector_index(crate::object::VectorIdx(idx))
     }
 
+    /// C: `allocate_record` (`Fmake_record`, `Frecord`), src/alloc.c.
+    /// SLOTS[0] is the record type.
+    pub fn make_record(&mut self, slots: Vec<LispObject>) -> LispObject {
+        self.account_alloc(size_of::<Vectorlike>() + slots.len() * size_of::<LispObject>());
+        let idx = self.vectors.alloc(Vectorlike::Record(slots));
+        LispObject::from_vector_index(crate::object::VectorIdx(idx))
+    }
+
+    /// C: the `Fvector` + `XSETPVECTYPE (…, PVEC_CLOSURE)` of
+    /// `Fmake_interpreted_closure` (src/eval.c) and `Fmake_byte_code`
+    /// (src/alloc.c): a closure object with the given
+    /// `enum Lisp_Closure` slots.
+    pub fn make_closure(&mut self, slots: Vec<LispObject>) -> LispObject {
+        self.account_alloc(size_of::<Vectorlike>() + slots.len() * size_of::<LispObject>());
+        let idx = self.vectors.alloc(Vectorlike::Closure(slots));
+        LispObject::from_vector_index(crate::object::VectorIdx(idx))
+    }
+
+    /// C: `defsubr`, src/lread.c — wrap a `struct Lisp_Subr` as a Lisp
+    /// object (`XSETSUBR`). Subrs are allocated once at startup and
+    /// stay reachable through their symbols' function cells.
+    pub fn make_subr(&mut self, subr: Subr) -> LispObject {
+        self.account_alloc(size_of::<Vectorlike>());
+        let idx = self.vectors.alloc(Vectorlike::Subr(subr));
+        LispObject::from_vector_index(crate::object::VectorIdx(idx))
+    }
+
     /// C: `Fmake_symbol` + `init_symbol`, src/alloc.c — a fresh
     /// *uninterned* symbol. NAME must be a string.
     pub fn make_symbol(&mut self, name: LispObject) -> LispObject {
@@ -271,6 +300,7 @@ impl Heap {
         let idx = self.symbols.alloc(Symbol {
             name,
             value: Qunbound,
+            redirect: Redirect::PlainVal,
             function: Qnil,
             plist: Qnil,
             next: None,
@@ -336,29 +366,75 @@ impl Heap {
             .expect("symbol name is not valid UTF-8")
     }
 
-    /// C: `ASIZE`, src/lisp.h. Panics on non-plain-vector (pseudovectors
-    /// have their own size notions).
+    /// C: `ASIZE` / `PVSIZE`, src/lisp.h — the slot count of a vector,
+    /// closure or record (the vectorlikes `aref` and `length` accept).
+    /// Panics on other pseudovectors; see [`Heap::pvsize`] for the
+    /// checked form.
     pub fn vector_len(&self, vector: LispObject) -> usize {
-        match self.vectors.get(vector.vector_idx().0) {
-            Vectorlike::Normal(v) => v.len(),
-            other => panic!("vector_len on pseudovector {other:?}"),
+        match self.vectors.get(vector.vector_idx().0).slots() {
+            Some(v) => v.len(),
+            None => panic!("vector_len on non-indexable pseudovector"),
         }
     }
 
-    /// C: `AREF`, src/lisp.h.
+    /// Slot count of a vector, closure or record; `None` for anything
+    /// else (including non-vectorlikes).
+    pub fn pvsize(&self, obj: LispObject) -> Option<usize> {
+        if !obj.is_vectorlike() {
+            return None;
+        }
+        self.vectors.get(obj.vector_idx().0).slots().map(<[LispObject]>::len)
+    }
+
+    /// C: `AREF`, src/lisp.h (vectors, closures, records).
     pub fn vector_ref(&self, vector: LispObject, i: usize) -> LispObject {
-        match self.vectors.get(vector.vector_idx().0) {
-            Vectorlike::Normal(v) => v[i],
-            other => panic!("vector_ref on pseudovector {other:?}"),
+        match self.vectors.get(vector.vector_idx().0).slots() {
+            Some(v) => v[i],
+            None => panic!("vector_ref on non-indexable pseudovector"),
         }
     }
 
-    /// C: `ASET`, src/lisp.h.
+    /// C: `ASET`, src/lisp.h (vectors, closures, records).
     pub fn vector_set(&mut self, vector: LispObject, i: usize, value: LispObject) {
-        match self.vectors.get_mut(vector.vector_idx().0) {
-            Vectorlike::Normal(v) => v[i] = value,
-            other => panic!("vector_set on pseudovector {other:?}"),
+        match self.vectors.get_mut(vector.vector_idx().0).slots_mut() {
+            Some(v) => v[i] = value,
+            None => panic!("vector_set on non-indexable pseudovector"),
         }
+    }
+
+    /// C: `VECTORP` — a *plain* vector (not a pseudovector).
+    pub fn is_plain_vector(&self, obj: LispObject) -> bool {
+        obj.is_vectorlike()
+            && matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Normal(_))
+    }
+
+    /// C: `CLOSUREP`.
+    pub fn is_closure(&self, obj: LispObject) -> bool {
+        obj.is_vectorlike()
+            && matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Closure(_))
+    }
+
+    /// C: `RECORDP`.
+    pub fn is_record(&self, obj: LispObject) -> bool {
+        obj.is_vectorlike()
+            && matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Record(_))
+    }
+
+    /// C: `SUBRP` + `XSUBR` — the descriptor if OBJ is a subr.
+    pub fn subr(&self, obj: LispObject) -> Option<&Subr> {
+        if !obj.is_vectorlike() {
+            return None;
+        }
+        match self.vectors.get(obj.vector_idx().0) {
+            Vectorlike::Subr(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// C: `OBARRAYP`.
+    pub fn is_obarray(&self, obj: LispObject) -> bool {
+        obj.is_vectorlike()
+            && matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Obarray(_))
     }
 
     /// C: `XVECTOR`-level access to a vectorlike's payload (the printer
@@ -799,15 +875,25 @@ impl Heap {
 
     /// C: `garbage_collect`, src/alloc.c.
     pub fn garbage_collect(&mut self) -> GcStats {
+        self.garbage_collect_with_extra_roots(&[])
+    }
+
+    /// [`Heap::garbage_collect`] with additional roots supplied by the
+    /// caller for this collection only. The evaluator passes its specpdl,
+    /// handler stack and backtrace contents this way (C: `mark_specpdl`
+    /// and the handler/thread state marked from `garbage_collect`).
+    pub fn garbage_collect_with_extra_roots(&mut self, extra: &[LispObject]) -> GcStats {
         // --- Mark. Roots per visit_static_gc_roots: every builtin
         // symbol (lispsym), the staticpro'd initial obarray, and our
         // explicit root stack (in place of the conservative stack scan).
-        let mut worklist: Vec<LispObject> = Vec::with_capacity(self.roots.len() + 8);
+        let mut worklist: Vec<LispObject> =
+            Vec::with_capacity(self.roots.len() + extra.len() + 8);
         for i in 0..N_BUILTIN_SYMBOLS {
             worklist.push(LispObject::from_symbol_index(SymbolIdx(i as u32)));
         }
         worklist.push(self.initial_obarray);
         worklist.extend_from_slice(&self.roots);
+        worklist.extend_from_slice(extra);
         self.mark(worklist);
 
         // --- Sweep.
@@ -874,14 +960,24 @@ impl Heap {
                             break;
                         }
                         self.symbols.set_mark(sidx.0);
-                        let (name, value, function, plist, next) = {
+                        let (name, value, function, plist, next, redirect) = {
                             let s = self.symbols.get(sidx.0);
-                            (s.name, s.value, s.function, s.plist, s.next)
+                            (s.name, s.value, s.function, s.plist, s.next, s.redirect)
                         };
                         worklist.push(function);
                         worklist.push(plist);
-                        // C: SYMBOL_PLAINVAL case.
-                        worklist.push(value);
+                        match redirect {
+                            // C: SYMBOL_PLAINVAL case (Forwarded variables
+                            // keep their value here too; see `Fwd`).
+                            Redirect::PlainVal | Redirect::Forwarded(_) | Redirect::Localized => {
+                                worklist.push(value);
+                            }
+                            // C: SYMBOL_VARALIAS marks the alias symbol.
+                            Redirect::VarAlias(alias) => {
+                                worklist.push(value);
+                                worklist.push(alias);
+                            }
+                        }
                         // C: set_string_marked (name) + its interval tree.
                         worklist.push(name);
                         match next {
@@ -897,15 +993,22 @@ impl Heap {
                         self.vectors.set_mark(vidx);
                         // Push children one by one to keep borrows local.
                         let len = match self.vectors.get(vidx) {
-                            Vectorlike::Normal(v) => v.len(),
+                            Vectorlike::Normal(v)
+                            | Vectorlike::Closure(v)
+                            | Vectorlike::Record(v) => v.len(),
                             Vectorlike::Obarray(o) => o.buckets.len(),
+                            // C: PVEC_SUBR has no Lisp children to mark.
+                            Vectorlike::Subr(_) => 0,
                         };
                         for k in 0..len {
                             let child = match self.vectors.get(vidx) {
-                                Vectorlike::Normal(v) => v[k],
+                                Vectorlike::Normal(v)
+                                | Vectorlike::Closure(v)
+                                | Vectorlike::Record(v) => v[k],
                                 // C: PVEC_OBARRAY pushes every bucket;
                                 // fixnum-0 entries are no-ops when popped.
                                 Vectorlike::Obarray(o) => o.buckets[k],
+                                Vectorlike::Subr(_) => unreachable!("subrs have no slots"),
                             };
                             worklist.push(child);
                         }

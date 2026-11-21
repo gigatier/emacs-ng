@@ -13,9 +13,16 @@ use lisp_core::character::{
     CHAR_MODIFIER_MASK, CHAR_SHIFT, CHAR_SUPER, MAX_UNICODE_CHAR,
 };
 use lisp_core::{
-    Heap, LispObject, Qbackquote, Qcomma, Qcomma_at, Qfunction, Qnil, Qquote,
+    Heap, LispObject, Qbackquote, Qcomma, Qcomma_at, Qfunction, Qhash_table, Qnil, Qquote,
     MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM,
 };
+
+/// C: `enum Lisp_Closure` slot indices, src/lisp.h.
+const CLOSURE_ARGLIST: usize = 0;
+const CLOSURE_CODE: usize = 1;
+const CLOSURE_CONSTANTS: usize = 2;
+const CLOSURE_STACK_DEPTH: usize = 3;
+const CLOSURE_INTERACTIVE: usize = 5;
 
 /// Reader failures. C signals Lisp conditions (`end-of-file`,
 /// `invalid-read-syntax`, `error`); until the Phase 2 condition system
@@ -63,6 +70,10 @@ enum StackEntry {
     ListDot { head: LispObject, tail: LispObject },
     /// C: `RE_vector`.
     Vector { elems: Vec<LispObject> },
+    /// C: `RE_record` — `#s(...)`.
+    Record { elems: Vec<LispObject> },
+    /// C: `RE_byte_code` — `#[...]`.
+    ByteCode { elems: Vec<LispObject> },
     /// C: `RE_string_props` — `#(...)`.
     StringProps { elems: Vec<LispObject> },
     /// C: `RE_special` — quote/function/backquote/comma/comma-at.
@@ -184,6 +195,9 @@ impl<'h, 's> Reader<'h, 's> {
                 c if c == ')' as u32 => match stack.pop() {
                     Some(StackEntry::ListStart) => obj = Qnil,
                     Some(StackEntry::List { head, .. }) => obj = head,
+                    Some(StackEntry::Record { elems }) => {
+                        obj = self.record_from_list(&elems)?;
+                    }
                     Some(StackEntry::StringProps { elems }) => {
                         obj = self.string_props_from_list(&elems)?;
                     }
@@ -202,6 +216,9 @@ impl<'h, 's> Reader<'h, 's> {
                             self.heap.vector_set(obj, i, *e);
                         }
                     }
+                    Some(StackEntry::ByteCode { elems }) => {
+                        obj = self.bytecode_from_list(elems)?;
+                    }
                     _ => return invalid_syntax("]"),
                 },
 
@@ -218,11 +235,14 @@ impl<'h, 's> Reader<'h, 's> {
                             obj = self.heap.intern("");
                         }
                         Some(s) if s == 's' as u32 => {
-                            return Err(ReadError::Error(
-                                "#s(...) records/hash-tables not yet ported (needs record/hash \
-                                 object types; see PROGRESS.md)"
-                                    .into(),
-                            ));
+                            // #s(...) -- a record or hash-table
+                            let c = self.read_char();
+                            if c != Some('(' as u32) {
+                                self.unread(c);
+                                return invalid_syntax("#s");
+                            }
+                            stack.push(StackEntry::Record { elems: Vec::new() });
+                            continue 'read_obj;
                         }
                         Some(h) if h == '^' as u32 => {
                             return Err(ReadError::Error(
@@ -235,9 +255,9 @@ impl<'h, 's> Reader<'h, 's> {
                             continue 'read_obj;
                         }
                         Some(b) if b == '[' as u32 => {
-                            return Err(ReadError::Error(
-                                "#[...] byte-code objects not yet ported".into(),
-                            ));
+                            // #[...] -- byte-code or interpreted closure object
+                            stack.push(StackEntry::ByteCode { elems: Vec::new() });
+                            continue 'read_obj;
                         }
                         Some(a) if a == '&' as u32 => {
                             return Err(ReadError::Error(
@@ -451,6 +471,18 @@ impl<'h, 's> Reader<'h, 's> {
                         continue 'read_obj;
                     }
 
+                    Some(StackEntry::Record { mut elems }) => {
+                        elems.push(obj);
+                        stack.push(StackEntry::Record { elems });
+                        continue 'read_obj;
+                    }
+
+                    Some(StackEntry::ByteCode { mut elems }) => {
+                        elems.push(obj);
+                        stack.push(StackEntry::ByteCode { elems });
+                        continue 'read_obj;
+                    }
+
                     Some(StackEntry::StringProps { mut elems }) => {
                         elems.push(obj);
                         stack.push(StackEntry::StringProps { elems });
@@ -497,6 +529,61 @@ impl<'h, 's> Reader<'h, 's> {
                 }
             }
         }
+    }
+
+    /// C: the `RE_record` case of `read0` + `record_from_list`,
+    /// src/lread.c (ELEMS already in source order). `#s(hash-table ...)`
+    /// goes to `hash_table_from_plist`, which needs the hash-table object
+    /// type (later Phase 2 slice); everything else is a record whose slot
+    /// 0 is the type.
+    fn record_from_list(&mut self, elems: &[LispObject]) -> RResult<LispObject> {
+        let Some(&first) = elems.first() else {
+            return invalid_syntax("#s");
+        };
+        if first == Qhash_table {
+            return Err(ReadError::Error(
+                "#s(hash-table ...) literals need the hash-table object type (Phase 2, fns.c \
+                 slice); see PROGRESS.md"
+                    .into(),
+            ));
+        }
+        Ok(self.heap.make_record(elems.to_vec()))
+    }
+
+    /// C: `bytecode_from_rev_list`, src/lread.c (ELEMS already in source
+    /// order): validate the `#[...]` slots and build a closure object.
+    /// Lazily-loaded (`.elc`-only, pre-Emacs-30) bytecode forms are not
+    /// handled since we are never inside `load` of an `.elc`.
+    fn bytecode_from_list(&mut self, mut elems: Vec<LispObject>) -> RResult<LispObject> {
+        let size = elems.len();
+        let valid = size >= CLOSURE_STACK_DEPTH
+            && size <= CLOSURE_INTERACTIVE + 1
+            && {
+                let arglist = elems[CLOSURE_ARGLIST];
+                arglist.is_fixnum() || arglist.is_cons() || arglist.is_nil()
+            }
+            && {
+                let code = elems[CLOSURE_CODE];
+                let constants = elems[CLOSURE_CONSTANTS];
+                // Byte-code function.
+                (code.is_string()
+                    && self.heap.is_plain_vector(constants)
+                    && size > CLOSURE_STACK_DEPTH
+                    && elems[CLOSURE_STACK_DEPTH].as_fixnum().is_some_and(|n| n >= 0))
+                    // Interpreted function.
+                    || (code.is_cons() && (constants.is_cons() || constants.is_nil()))
+            };
+        if !valid {
+            return invalid_syntax("Invalid byte-code object");
+        }
+        let code = elems[CLOSURE_CODE];
+        if code.is_string() && self.heap.string(code).is_multibyte() {
+            // C: Fstring_as_unibyte — bytecode produced by Emacs <= 20.2
+            // was multibyte; convert the raw bytes back.
+            let bytes = str_as_unibyte(self.heap.string(code).bytes());
+            elems[CLOSURE_CODE] = self.heap.make_unibyte_string(&bytes);
+        }
+        Ok(self.heap.make_closure(elems))
     }
 
     /// C: `string_props_from_rev_list`, src/lread.c (our ELEMS is
@@ -1104,8 +1191,9 @@ impl<'h, 's> Reader<'h, 's> {
             let cdr = self.heap.cdr(subtree);
             let new_cdr = self.substitute_recurse(object, placeholder, cdr, seen);
             self.heap.set_cdr(subtree, new_cdr);
-        } else if subtree.is_vectorlike() {
-            let len = self.heap.vector_len(subtree);
+        } else if let Some(len) = self.heap.pvsize(subtree) {
+            // Vectors, records and closures; other pseudovectors have no
+            // Lisp-indexable slots (C: ASIZE over a PVEC_* object).
             for i in 0..len {
                 let elt = self.heap.vector_ref(subtree, i);
                 let new = self.substitute_recurse(object, placeholder, elt, seen);

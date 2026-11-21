@@ -14,8 +14,7 @@ pub enum Interned {
     InternedInInitialObarray,
 }
 
-/// C: `enum symbol_trapped_write`, src/lisp.h. The `SYMBOL_TRAPPED_WRITE`
-/// state (variable watchers) arrives with Phase 2.
+/// C: `enum symbol_trapped_write`, src/lisp.h.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum TrappedWrite {
     /// C: `SYMBOL_UNTRAPPED_WRITE`.
@@ -23,16 +22,48 @@ pub enum TrappedWrite {
     Untrapped,
     /// C: `SYMBOL_NOWRITE` — constants like `nil`, `t`, keywords.
     NoWrite,
+    /// C: `SYMBOL_TRAPPED_WRITE` — variable watchers are notified.
+    Trapped,
+}
+
+/// C: the forwarding kinds of `union Lisp_Fwd` (`Lisp_Fwd_Int`,
+/// `Lisp_Fwd_Bool`, `Lisp_Fwd_Obj`), src/lisp.h.
+///
+/// C forwards such a variable to a C global. We keep the value in the
+/// symbol's own `value` cell (there is no C global to forward to) but
+/// preserve the *observable* forwarding semantics in `set_internal`:
+/// an `Int` variable only accepts integers (`wrong-type-argument
+/// integerp`), a `Bool` variable stores `t` for any non-nil value, and
+/// `boundp` is always true. Buffer-local (`Lisp_Fwd_Buffer_Obj`) and
+/// kboard forwarding arrive with Phases 3 and 5.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fwd {
+    /// C: `DEFVAR_INT`.
+    Int,
+    /// C: `DEFVAR_BOOL`.
+    Bool,
+    /// C: `DEFVAR_LISP`.
+    Lisp,
+}
+
+/// C: `enum symbol_redirect`, src/lisp.h — how to find a symbol's value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Redirect {
+    /// C: `SYMBOL_PLAINVAL` — the value is in [`Symbol::value`].
+    #[default]
+    PlainVal,
+    /// C: `SYMBOL_VARALIAS` — the value is really in the alias symbol.
+    VarAlias(LispObject),
+    /// C: `SYMBOL_LOCALIZED` — a buffer-local variable (`struct
+    /// Lisp_Buffer_Local_Value`). The payload arrives with Phase 3; the
+    /// variant exists now so every `switch (redirect)` in the C has a
+    /// counterpart.
+    Localized,
+    /// C: `SYMBOL_FORWARDED` — a built-in variable; see [`Fwd`].
+    Forwarded(Fwd),
 }
 
 /// C: `struct Lisp_Symbol`, src/lisp.h.
-///
-/// `redirect` deviation note: C's value cell is a union switched by a
-/// `redirect` field (`PLAINVAL` / `VARALIAS` / `LOCALIZED` / `FORWARDED`).
-/// Phase 0 only ever uses `PLAINVAL`, so `value` is a plain field holding
-/// the value or `Qunbound`; the redirect machinery lands with Phase 2
-/// (dynamic binding) and Phase 3 (buffer-locals), where its real clients
-/// live. The GC already marks `value` the way C marks `SYMBOL_PLAINVAL`.
 ///
 /// The C `gcmarkbit` lives in the side bitset of the symbol arena, and
 /// `pinned` (purespace) is not modeled — purespace is not ported.
@@ -41,8 +72,11 @@ pub struct Symbol {
     /// C: `u.s.name` — always a Lisp string.
     pub name: LispObject,
     /// C: `u.s.val.value` with `redirect == SYMBOL_PLAINVAL`;
-    /// `Qunbound` when void.
+    /// `Qunbound` when void. Also the storage for `Forwarded` variables
+    /// (see [`Fwd`]).
     pub value: LispObject,
+    /// C: `u.s.redirect` plus the matching member of `u.s.val`.
+    pub redirect: Redirect,
     /// C: `u.s.function` — `Qnil` when not fboundp.
     pub function: LispObject,
     /// C: `u.s.plist`.
@@ -56,8 +90,8 @@ pub struct Symbol {
     pub interned: Interned,
     /// C: `u.s.trapped_write` (2-bit field).
     pub trapped_write: TrappedWrite,
-    /// C: `u.s.declared_special` — set by `defvar` etc. (Phase 2); already
-    /// set here for keywords, `nil`, and `t`, matching `intern_sym` and
+    /// C: `u.s.declared_special` — set by `defvar` etc.; already set for
+    /// keywords, `nil`, and `t`, matching `intern_sym` and
     /// `init_obarray_once`.
     pub declared_special: bool,
 }
@@ -67,18 +101,22 @@ pub struct Symbol {
 /// from `DEFSYM` declarations collected into globals.h.
 ///
 /// Index 0 **must** be `nil` so that `Qnil` is the all-zero word, as in C.
-/// New builtins are appended here as later phases need them; C's exact
-/// `lispsym` ordering (which is observable only through `mapatoms`
-/// iteration order against a full Emacs) is not reproducible until far
-/// more of the core exists, and is documented as a known divergence in
-/// PROGRESS.md.
+/// Indices are assigned by declaration order through the `Builtin`
+/// enum. New builtins are appended as later phases need them; C's exact
+/// `lispsym` ordering (observable only through `mapatoms` iteration
+/// order against a full Emacs) is not reproducible until far more of the
+/// core exists, and is documented as a known divergence in PROGRESS.md.
 macro_rules! builtin_symbols {
-    ($(($rust_name:ident, $index:expr, $name:literal)),* $(,)?) => {
+    ($(($variant:ident, $rust_name:ident, $name:literal)),* $(,)?) => {
+        #[allow(non_camel_case_types, dead_code)]
+        #[repr(u32)]
+        enum Builtin { $($variant),* }
+
         $(
             /// C: src/lisp.h DEFSYM.
             #[allow(non_upper_case_globals, reason = "match C's Qname spelling for greppability against the reference tree")]
             pub const $rust_name: LispObject =
-                LispObject::from_symbol_index(SymbolIdx($index));
+                LispObject::from_symbol_index(SymbolIdx(Builtin::$variant as u32));
         )*
 
         /// Names in arena order; `Heap::new` interns these via the
@@ -88,15 +126,253 @@ macro_rules! builtin_symbols {
 }
 
 builtin_symbols! {
-    (Qnil, 0, "nil"),
-    (Qt, 1, "t"),
-    (Qunbound, 2, "unbound"),
+    (nil, Qnil, "nil"),
+    (t, Qt, "t"),
+    (unbound, Qunbound, "unbound"),
     // Reader/printer symbols (C: DEFSYMs in syms_of_lread / syms_of_print).
-    (Qquote, 3, "quote"),
-    (Qfunction, 4, "function"),
-    (Qbackquote, 5, "`"),
-    (Qcomma, 6, ","),
-    (Qcomma_at, 7, ",@"),
+    (quote, Qquote, "quote"),
+    (function, Qfunction, "function"),
+    (backquote, Qbackquote, "`"),
+    (comma, Qcomma, ","),
+    (comma_at, Qcomma_at, ",@"),
+    // --- Phase 2: syms_of_eval (src/eval.c) ---
+    (setq, Qsetq, "setq"),
+    (inhibit_quit, Qinhibit_quit, "inhibit-quit"),
+    (autoload, Qautoload, "autoload"),
+    (inhibit_debugger, Qinhibit_debugger, "inhibit-debugger"),
+    (macro_, Qmacro, "macro"),
+    (exit, Qexit, "exit"),
+    (interactive, Qinteractive, "interactive"),
+    (commandp, Qcommandp, "commandp"),
+    (and_rest, Qand_rest, "&rest"),
+    (and_optional, Qand_optional, "&optional"),
+    (Cdocumentation, QCdocumentation, ":documentation"),
+    (debug, Qdebug, "debug"),
+    (debug_early, Qdebug_early, "debug-early"),
+    (debugger_may_continue, Qdebugger_may_continue, "debugger-may-continue"),
+    (display_warning, Qdisplay_warning, "display-warning"),
+    (losing_value, Qlosing_value, "losing-value"),
+    (debugger, Qdebugger, "debugger"),
+    (internal_when_entered_debugger, Qinternal_when_entered_debugger, "internal-when-entered-debugger"),
+    (internal_interpreter_environment, Qinternal_interpreter_environment, "internal-interpreter-environment"),
+    (defvaralias, Qdefvaralias, "defvaralias"),
+    (Csuccess, QCsuccess, ":success"),
+    (Cdebug_on_exit, QCdebug_on_exit, ":debug-on-exit"),
+    (functionp, Qfunctionp, "functionp"),
+    (lexical_binding, Qlexical_binding, "lexical-binding"),
+    (macroexp__dynvars, Qmacroexp__dynvars, "macroexp--dynvars"),
+    (variable_documentation, Qvariable_documentation, "variable-documentation"),
+    (function_documentation, Qfunction_documentation, "function-documentation"),
+    (risky_local_variable, Qrisky_local_variable, "risky-local-variable"),
+    (run_hooks, Qrun_hooks, "run-hooks"),
+    (lambda, Qlambda, "lambda"),
+    (closure, Qclosure, "closure"),
+    // --- Phase 2: syms_of_data (src/data.c) ---
+    (error_conditions, Qerror_conditions, "error-conditions"),
+    (error_message, Qerror_message, "error-message"),
+    (top_level, Qtop_level, "top-level"),
+    (error, Qerror, "error"),
+    (user_error, Quser_error, "user-error"),
+    (quit, Qquit, "quit"),
+    (minibuffer_quit, Qminibuffer_quit, "minibuffer-quit"),
+    (wrong_length_argument, Qwrong_length_argument, "wrong-length-argument"),
+    (wrong_type_argument, Qwrong_type_argument, "wrong-type-argument"),
+    (type_mismatch, Qtype_mismatch, "type-mismatch"),
+    (args_out_of_range, Qargs_out_of_range, "args-out-of-range"),
+    (void_function, Qvoid_function, "void-function"),
+    (cyclic_function_indirection, Qcyclic_function_indirection, "cyclic-function-indirection"),
+    (cyclic_variable_indirection, Qcyclic_variable_indirection, "cyclic-variable-indirection"),
+    (void_variable, Qvoid_variable, "void-variable"),
+    (setting_constant, Qsetting_constant, "setting-constant"),
+    (trapping_constant, Qtrapping_constant, "trapping-constant"),
+    (invalid_read_syntax, Qinvalid_read_syntax, "invalid-read-syntax"),
+    (invalid_function, Qinvalid_function, "invalid-function"),
+    (wrong_number_of_arguments, Qwrong_number_of_arguments, "wrong-number-of-arguments"),
+    (no_catch, Qno_catch, "no-catch"),
+    (end_of_file, Qend_of_file, "end-of-file"),
+    (arith_error, Qarith_error, "arith-error"),
+    (beginning_of_buffer, Qbeginning_of_buffer, "beginning-of-buffer"),
+    (end_of_buffer, Qend_of_buffer, "end-of-buffer"),
+    (buffer_read_only, Qbuffer_read_only, "buffer-read-only"),
+    (text_read_only, Qtext_read_only, "text-read-only"),
+    (mark_inactive, Qmark_inactive, "mark-inactive"),
+    (inhibited_interaction, Qinhibited_interaction, "inhibited-interaction"),
+    (recursion_error, Qrecursion_error, "recursion-error"),
+    (excessive_variable_binding, Qexcessive_variable_binding, "excessive-variable-binding"),
+    (excessive_lisp_nesting, Qexcessive_lisp_nesting, "excessive-lisp-nesting"),
+    (circular_list, Qcircular_list, "circular-list"),
+    (range_error, Qrange_error, "range-error"),
+    (domain_error, Qdomain_error, "domain-error"),
+    (singularity_error, Qsingularity_error, "singularity-error"),
+    (overflow_error, Qoverflow_error, "overflow-error"),
+    (underflow_error, Qunderflow_error, "underflow-error"),
+    (listp, Qlistp, "listp"),
+    (consp, Qconsp, "consp"),
+    (bare_symbol_p, Qbare_symbol_p, "bare-symbol-p"),
+    (symbol_with_pos_p, Qsymbol_with_pos_p, "symbol-with-pos-p"),
+    (symbolp, Qsymbolp, "symbolp"),
+    (fixnump, Qfixnump, "fixnump"),
+    (integerp, Qintegerp, "integerp"),
+    (booleanp, Qbooleanp, "booleanp"),
+    (natnump, Qnatnump, "natnump"),
+    (wholenump, Qwholenump, "wholenump"),
+    (stringp, Qstringp, "stringp"),
+    (arrayp, Qarrayp, "arrayp"),
+    (sequencep, Qsequencep, "sequencep"),
+    (bufferp, Qbufferp, "bufferp"),
+    (vectorp, Qvectorp, "vectorp"),
+    (recordp, Qrecordp, "recordp"),
+    (bool_vector_p, Qbool_vector_p, "bool-vector-p"),
+    (char_or_string_p, Qchar_or_string_p, "char-or-string-p"),
+    (markerp, Qmarkerp, "markerp"),
+    (user_ptrp, Quser_ptrp, "user-ptrp"),
+    (buffer_or_string_p, Qbuffer_or_string_p, "buffer-or-string-p"),
+    (integer_or_marker_p, Qinteger_or_marker_p, "integer-or-marker-p"),
+    (fboundp, Qfboundp, "fboundp"),
+    (floatp, Qfloatp, "floatp"),
+    (numberp, Qnumberp, "numberp"),
+    (number_or_marker_p, Qnumber_or_marker_p, "number-or-marker-p"),
+    (char_table_p, Qchar_table_p, "char-table-p"),
+    (vector_or_char_table_p, Qvector_or_char_table_p, "vector-or-char-table-p"),
+    (fixnum_or_symbol_with_pos_p, Qfixnum_or_symbol_with_pos_p, "fixnum-or-symbol-with-pos-p"),
+    (oclosure_interactive_form, Qoclosure_interactive_form, "oclosure-interactive-form"),
+    (subrp, Qsubrp, "subrp"),
+    (unevalled, Qunevalled, "unevalled"),
+    (many, Qmany, "many"),
+    (car, Qcar, "car"),
+    (cdr, Qcdr, "cdr"),
+    (nth, Qnth, "nth"),
+    (elt, Qelt, "elt"),
+    (setcar, Qsetcar, "setcar"),
+    (setcdr, Qsetcdr, "setcdr"),
+    (aref, Qaref, "aref"),
+    (aset, Qaset, "aset"),
+    (boolean, Qboolean, "boolean"),
+    (integer, Qinteger, "integer"),
+    (bignum, Qbignum, "bignum"),
+    (symbol, Qsymbol, "symbol"),
+    (string, Qstring, "string"),
+    (cons, Qcons, "cons"),
+    (marker, Qmarker, "marker"),
+    (symbol_with_pos, Qsymbol_with_pos, "symbol-with-pos"),
+    (overlay, Qoverlay, "overlay"),
+    (finalizer, Qfinalizer, "finalizer"),
+    (module_function, Qmodule_function, "module-function"),
+    (native_comp_unit, Qnative_comp_unit, "native-comp-unit"),
+    (user_ptr, Quser_ptr, "user-ptr"),
+    (float, Qfloat, "float"),
+    (window_configuration, Qwindow_configuration, "window-configuration"),
+    (process, Qprocess, "process"),
+    (window, Qwindow, "window"),
+    (subr, Qsubr, "subr"),
+    (special_form, Qspecial_form, "special-form"),
+    (primitive_function, Qprimitive_function, "primitive-function"),
+    (subr_native_elisp, Qsubr_native_elisp, "subr-native-elisp"),
+    (native_comp_function, Qnative_comp_function, "native-comp-function"),
+    (byte_code_function, Qbyte_code_function, "byte-code-function"),
+    (interpreted_function, Qinterpreted_function, "interpreted-function"),
+    (buffer, Qbuffer, "buffer"),
+    (frame, Qframe, "frame"),
+    (vector, Qvector, "vector"),
+    (record, Qrecord, "record"),
+    (char_table, Qchar_table, "char-table"),
+    (sub_char_table, Qsub_char_table, "sub-char-table"),
+    (bool_vector, Qbool_vector, "bool-vector"),
+    (hash_table, Qhash_table, "hash-table"),
+    (thread, Qthread, "thread"),
+    (mutex, Qmutex, "mutex"),
+    (condition_variable, Qcondition_variable, "condition-variable"),
+    (font_spec, Qfont_spec, "font-spec"),
+    (font_entity, Qfont_entity, "font-entity"),
+    (font_object, Qfont_object, "font-object"),
+    (terminal, Qterminal, "terminal"),
+    (xwidget, Qxwidget, "xwidget"),
+    (xwidget_view, Qxwidget_view, "xwidget-view"),
+    (treesit_parser, Qtreesit_parser, "treesit-parser"),
+    (treesit_node, Qtreesit_node, "treesit-node"),
+    (treesit_compiled_query, Qtreesit_compiled_query, "treesit-compiled-query"),
+    (obarray, Qobarray, "obarray"),
+    (defun, Qdefun, "defun"),
+    (interactive_form, Qinteractive_form, "interactive-form"),
+    (defalias_fset_function, Qdefalias_fset_function, "defalias-fset-function"),
+    (function_history, Qfunction_history, "function-history"),
+    (byte_code_function_p, Qbyte_code_function_p, "byte-code-function-p"),
+    (symbols_with_pos_enabled, Qsymbols_with_pos_enabled, "symbols-with-pos-enabled"),
+    (watchers, Qwatchers, "watchers"),
+    (makunbound, Qmakunbound, "makunbound"),
+    (unlet, Qunlet, "unlet"),
+    (set, Qset, "set"),
+    (set_default, Qset_default, "set-default"),
+    (command_modes, Qcommand_modes, "command-modes"),
+    (null, Qnull, "null"),
+    (fixnum, Qfixnum, "fixnum"),
+    (let_, Qlet, "let"),
+    (characterp, Qcharacterp, "characterp"),
+    // --- Phase 2: syms_of_fns (src/fns.c) ---
+    (plistp, Qplistp, "plistp"),
+    (features, Qfeatures, "features"),
+    (provide, Qprovide, "provide"),
+    (require, Qrequire, "require"),
+    (subfeatures, Qsubfeatures, "subfeatures"),
+    (funcall, Qfuncall, "funcall"),
+    (Ctest, QCtest, ":test"),
+    (Csize, QCsize, ":size"),
+    (Cweakness, QCweakness, ":weakness"),
+    (Cpurecopy, QCpurecopy, ":purecopy"),
+    (test, Qtest, "test"),
+    (size, Qsize, "size"),
+    (weakness, Qweakness, "weakness"),
+    (purecopy, Qpurecopy, "purecopy"),
+    (data, Qdata, "data"),
+    (eq, Qeq, "eq"),
+    (eql, Qeql, "eql"),
+    (equal, Qequal, "equal"),
+    (key, Qkey, "key"),
+    (value, Qvalue, "value"),
+    (key_or_value, Qkey_or_value, "key-or-value"),
+    (key_and_value, Qkey_and_value, "key-and-value"),
+    (hash_table_test, Qhash_table_test, "hash-table-test"),
+    (string_lessp, Qstring_lessp, "string-lessp"),
+    (hash_table_p, Qhash_table_p, "hash-table-p"),
+    (overriding_plist_environment, Qoverriding_plist_environment, "overriding-plist-environment"),
+    // --- Phase 2: syms_of_alloc / syms_of_print / syms_of_lread ---
+    (print_length, Qprint_length, "print-length"),
+    (print_level, Qprint_level, "print-level"),
+    (print_escape_newlines, Qprint_escape_newlines, "print-escape-newlines"),
+    (print_escape_control_characters, Qprint_escape_control_characters, "print-escape-control-characters"),
+    (print_escape_nonascii, Qprint_escape_nonascii, "print-escape-nonascii"),
+    (print_quoted, Qprint_quoted, "print-quoted"),
+    (print_gensym, Qprint_gensym, "print-gensym"),
+    (print_circle, Qprint_circle, "print-circle"),
+    (standard_output, Qstandard_output, "standard-output"),
+    (external_debugging_output, Qexternal_debugging_output, "external-debugging-output"),
+    (gc_cons_threshold, Qgc_cons_threshold, "gc-cons-threshold"),
+    (gc_cons_percentage, Qgc_cons_percentage, "gc-cons-percentage"),
+    (purify_flag, Qpurify_flag, "purify-flag"),
+    (load_file_name, Qload_file_name, "load-file-name"),
+    (load_in_progress, Qload_in_progress, "load-in-progress"),
+    (current_load_list, Qcurrent_load_list, "current-load-list"),
+    (load_history, Qload_history, "load-history"),
+    (obarray_cache, Qobarray_cache, "obarray-cache"),
+    (char_table_extra_slots, Qchar_table_extra_slots, "char-table-extra-slots"),
+    (noninteractive, Qnoninteractive, "noninteractive"),
+    (emacs_version, Qemacs_version, "emacs-version"),
+    (unix, Qunix, "unix"),
+    (keymap, Qkeymap, "keymap"),
+    (lisp_eval_depth_reserve, Qlisp_eval_depth_reserve, "lisp-eval-depth-reserve"),
+    (max_lisp_eval_depth, Qmax_lisp_eval_depth, "max-lisp-eval-depth"),
+    (quit_flag, Qquit_flag, "quit-flag"),
+    (debug_on_error, Qdebug_on_error, "debug-on-error"),
+    (debug_ignored_errors, Qdebug_ignored_errors, "debug-ignored-errors"),
+    (debug_on_quit, Qdebug_on_quit, "debug-on-quit"),
+    (debug_on_next_call, Qdebug_on_next_call, "debug-on-next-call"),
+    (debug_on_signal, Qdebug_on_signal, "debug-on-signal"),
+    (signal_hook_function, Qsignal_hook_function, "signal-hook-function"),
+    (internal_make_interpreted_closure_function, Qinternal_make_interpreted_closure_function, "internal-make-interpreted-closure-function"),
+    (most_positive_fixnum, Qmost_positive_fixnum, "most-positive-fixnum"),
+    (most_negative_fixnum, Qmost_negative_fixnum, "most-negative-fixnum"),
+    (file_error, Qfile_error, "file-error"),
+    (error_message_string, Qerror_message_string, "error-message-string"),
 }
 
 /// Number of builtin symbols; the first `N_BUILTIN_SYMBOLS` arena slots
@@ -120,6 +396,16 @@ mod tests {
         assert_eq!(Qt.symbol_idx(), SymbolIdx(1));
         assert_eq!(Qunbound.symbol_idx(), SymbolIdx(2));
         assert_eq!(Qcomma_at.symbol_idx(), SymbolIdx(7));
-        assert_eq!(N_BUILTIN_SYMBOLS, 8);
+        assert_eq!(Qsetq.symbol_idx(), SymbolIdx(8));
+        assert_eq!(N_BUILTIN_SYMBOLS, BUILTIN_SYMBOL_NAMES.len());
+    }
+
+    #[test]
+    fn builtin_names_are_unique() {
+        let mut names: Vec<&str> = BUILTIN_SYMBOL_NAMES.to_vec();
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(before, names.len(), "duplicate builtin symbol name");
     }
 }
