@@ -183,6 +183,7 @@ impl Interp {
         crate::eval::syms_of_eval(&mut it);
         crate::data::syms_of_data(&mut it);
         crate::fns::syms_of_fns(&mut it);
+        crate::floatfns::syms_of_floatfns(&mut it);
         crate::alloc::syms_of_alloc(&mut it);
         crate::printfns::syms_of_print(&mut it);
         crate::lread::syms_of_lread(&mut it);

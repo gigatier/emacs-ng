@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use lisp_core::character::{char_string, string_char_and_length};
 use lisp_core::*;
+use num_traits::{Signed, ToPrimitive};
 
 use crate::interp::{EvalResult, Interp, Unwind};
 
@@ -190,13 +191,13 @@ impl Interp {
 
     /// C: `Fmemql`.
     pub fn fmemql(&mut self, elt: LispObject, list: LispObject) -> EvalResult {
-        if !elt.is_float() {
+        if !elt.is_float() && self.heap.bignum(elt).is_none() {
             return self.fmemq(elt, list);
         }
         let mut it = TailIter::new(list);
         while let Some(tail) = it.step(&self.heap) {
             let tem = self.heap.car(tail);
-            if tem.is_float() && self.same_float(elt, tem) {
+            if self.feql(elt, tem) {
                 return Ok(tail);
             }
         }
@@ -283,21 +284,41 @@ impl Interp {
         Ok(Qnil)
     }
 
-    /// C: `Fnthcdr` (fixnum N).
+    /// C: `Fnthcdr` for a fixnum N held in Rust.
     pub fn fnthcdr(&mut self, n: i64, list: LispObject) -> EvalResult {
+        self.fnthcdr_obj(LispObject::from_fixnum(n), list)
+    }
+
+    /// C: `Fnthcdr`, src/fns.c — N is a Lisp integer (fixnum or bignum).
+    pub fn fnthcdr_obj(&mut self, n: LispObject, list: LispObject) -> EvalResult {
         let mut tail = list;
-        let mut num = n;
-        // C: SMALL_LIST_LEN_MAX = 127.
-        if num <= 127 {
-            while 0 < num {
-                if !tail.is_cons() {
-                    self.check_list_end(tail, list)?;
-                    return Ok(Qnil);
+        self.check_integer(n)?;
+        // A huge but in-range EMACS_INT that can be substituted for a
+        // positive bignum while counting down. It does not introduce
+        // miscounts because a list or cycle cannot possibly be this long,
+        // and any counting error is fixed up later.
+        let large_num: i64 = i64::MAX;
+        let mut num: i64;
+        if let Some(fix) = n.as_fixnum() {
+            num = fix;
+            // Speed up small lists by omitting circularity and quit
+            // checking. C: SMALL_LIST_LEN_MAX = 127.
+            if num <= 127 {
+                while 0 < num {
+                    if !tail.is_cons() {
+                        self.check_list_end(tail, list)?;
+                        return Ok(Qnil);
+                    }
+                    tail = self.heap.cdr(tail);
+                    num -= 1;
                 }
-                tail = self.heap.cdr(tail);
-                num -= 1;
+                return Ok(tail);
             }
-            return Ok(tail);
+        } else {
+            if self.integer_value(n).is_negative() {
+                return Ok(tail);
+            }
+            num = large_num;
         }
         let mut tortoise_num = num;
         let mut saved_tail = tail;
@@ -322,7 +343,20 @@ impl Interp {
         // TAIL is part of a cycle. Reduce NUM modulo the cycle length to
         // avoid going around this cycle repeatedly.
         let cycle_length = tortoise_num - num;
-        num %= cycle_length;
+        let mut num = num as i128;
+        if !n.is_fixnum() {
+            // Undo any error introduced when LARGE_NUM was substituted
+            // for N, by adding N - LARGE_NUM to NUM, using arithmetic
+            // modulo CYCLE_LENGTH. (C's EMACS_INT arithmetic here cannot
+            // overflow for any list that fits in memory; i128 keeps that
+            // true unconditionally.)
+            let cl = BigInt::from(cycle_length);
+            let n_mod = (self.integer_value(n) % &cl).to_i128().unwrap_or(0);
+            num += n_mod;
+            num += (cycle_length - large_num % cycle_length) as i128;
+        }
+        num %= cycle_length as i128;
+        // One last time through the cycle.
         while 0 < num {
             tail = self.heap.cdr(tail);
             num -= 1;
@@ -330,9 +364,14 @@ impl Interp {
         Ok(tail)
     }
 
-    /// C: `Fnth`.
+    /// C: `Fnth` for a fixnum N held in Rust.
     pub fn fnth(&mut self, n: i64, list: LispObject) -> EvalResult {
-        let t = self.fnthcdr(n, list)?;
+        self.fnth_obj(LispObject::from_fixnum(n), list)
+    }
+
+    /// C: `Fnth`, src/fns.c.
+    pub fn fnth_obj(&mut self, n: LispObject, list: LispObject) -> EvalResult {
+        let t = self.fnthcdr_obj(n, list)?;
         self.fcar(t)
     }
 
@@ -481,6 +520,8 @@ impl Interp {
     pub fn feql(&self, a: LispObject, b: LispObject) -> bool {
         if a.is_float() {
             b.is_float() && self.same_float(a, b)
+        } else if let Some(ba) = self.heap.bignum(a) {
+            self.heap.bignum(b).is_some_and(|bb| ba == bb)
         } else {
             a == b
         }
@@ -558,6 +599,10 @@ impl Interp {
                     continue; // tail_recurse
                 }
                 LispType::Vectorlike => {
+                    // Compare bignums by value (C: BIGNUMP → mpz_cmp).
+                    if let (Some(b1), Some(b2)) = (self.heap.bignum(o1), self.heap.bignum(o2)) {
+                        return Ok(b1 == b2);
+                    }
                     // Pseudovectors have the type encoded in the size
                     // field, so this test checks the type too.
                     let same_kind = matches!(
@@ -1712,24 +1757,16 @@ fn f_ntake(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(list)
 }
 fn f_nthcdr(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if !it.integerp(a[0]) {
-        return Err(it.wrong_type_argument(Qintegerp, a[0]));
-    }
-    it.fnthcdr(a[0].xfixnum(), a[1])
+    it.fnthcdr_obj(a[0], a[1])
 }
 fn f_nth(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if !it.integerp(a[0]) {
-        return Err(it.wrong_type_argument(Qintegerp, a[0]));
-    }
-    it.fnth(a[0].xfixnum(), a[1])
+    it.fnth_obj(a[0], a[1])
 }
+/// C: `Felt`.
 fn f_elt(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     let (sequence, n) = (a[0], a[1]);
     if sequence.is_cons() || sequence.is_nil() {
-        if !it.integerp(n) {
-            return Err(it.wrong_type_argument(Qintegerp, n));
-        }
-        return it.fnth(n.xfixnum(), sequence);
+        return it.fnth_obj(n, sequence);
     }
     if !it.arrayp(sequence) {
         return Err(it.wrong_type_argument(Qsequencep, sequence));

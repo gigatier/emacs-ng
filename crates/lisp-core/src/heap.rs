@@ -24,7 +24,7 @@
 use crate::arena::Arena;
 use crate::cons::Cons;
 use crate::obarray::{Obarray, INITIAL_OBARRAY_BITS, OBARRAY_MAX_BITS};
-use crate::object::{LispObject, LispType, SymbolIdx};
+use crate::object::{LispObject, LispType, SymbolIdx, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM};
 use crate::string::LispString;
 use crate::symbol::{
     Interned, Redirect, Symbol, TrappedWrite, BUILTIN_SYMBOL_NAMES, N_BUILTIN_SYMBOLS, Qnil, Qt,
@@ -289,6 +289,66 @@ impl Heap {
         self.account_alloc(size_of::<Vectorlike>());
         let idx = self.vectors.alloc(Vectorlike::Subr(subr));
         LispObject::from_vector_index(crate::object::VectorIdx(idx))
+    }
+
+    /// C: `make_integer_mpz`, src/bignum.c — a fixnum when VALUE fits,
+    /// else a bignum object. This is the only way to create a bignum, so
+    /// a bignum never holds a fixnum-range value (and `eql` on integers
+    /// can compare fixnums by `eq`).
+    pub fn make_integer(&mut self, value: num_bigint::BigInt) -> LispObject {
+        use num_traits::ToPrimitive;
+        if let Some(n) = value.to_i64()
+            && (MOST_NEGATIVE_FIXNUM..=MOST_POSITIVE_FIXNUM).contains(&n)
+        {
+            return LispObject::from_fixnum(n);
+        }
+        let limbs = value.bits().div_ceil(64) as usize;
+        self.account_alloc(size_of::<Vectorlike>() + limbs * 8);
+        let idx = self.vectors.alloc(Vectorlike::Bignum(value));
+        LispObject::from_vector_index(crate::object::VectorIdx(idx))
+    }
+
+    /// C: `make_int` — an `i128` (never overflows for products of two
+    /// fixnums) as a Lisp integer.
+    pub fn make_int(&mut self, n: i128) -> LispObject {
+        if (MOST_NEGATIVE_FIXNUM as i128..=MOST_POSITIVE_FIXNUM as i128).contains(&n) {
+            LispObject::from_fixnum(n as i64)
+        } else {
+            self.make_integer(num_bigint::BigInt::from(n))
+        }
+    }
+
+    /// C: `make_bignum_str`, src/bignum.c, plus the normalization of
+    /// `string_to_number`'s callers: DIGITS is an optional `-` followed by
+    /// base-RADIX digits. `None` if the digits are invalid.
+    pub fn make_integer_from_digits(&mut self, digits: &[u8], radix: u32) -> Option<LispObject> {
+        let value = num_bigint::BigInt::parse_bytes(digits, radix)?;
+        Some(self.make_integer(value))
+    }
+
+    /// C: `BIGNUMP` + `XBIGNUM`'s value.
+    pub fn bignum(&self, obj: LispObject) -> Option<&num_bigint::BigInt> {
+        if !obj.is_vectorlike() {
+            return None;
+        }
+        match self.vectors.get(obj.vector_idx().0) {
+            Vectorlike::Bignum(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    /// C: `INTEGERP` — fixnum or bignum.
+    pub fn is_integer(&self, obj: LispObject) -> bool {
+        obj.is_fixnum() || self.bignum(obj).is_some()
+    }
+
+    /// The value of a Lisp integer (fixnum or bignum) as a `BigInt`.
+    /// C: `bignum_integer`.
+    pub fn integer_value(&self, obj: LispObject) -> Option<num_bigint::BigInt> {
+        if let Some(n) = obj.as_fixnum() {
+            return Some(num_bigint::BigInt::from(n));
+        }
+        self.bignum(obj).cloned()
     }
 
     /// C: `Fmake_symbol` + `init_symbol`, src/alloc.c — a fresh
@@ -1019,8 +1079,9 @@ impl Heap {
                             | Vectorlike::Closure(v)
                             | Vectorlike::Record(v) => v.len(),
                             Vectorlike::Obarray(o) => o.buckets.len(),
-                            // C: PVEC_SUBR has no Lisp children to mark.
-                            Vectorlike::Subr(_) => 0,
+                            // C: PVEC_SUBR / PVEC_BIGNUM have no Lisp
+                            // children to mark.
+                            Vectorlike::Subr(_) | Vectorlike::Bignum(_) => 0,
                         };
                         for k in 0..len {
                             let child = match self.vectors.get(vidx) {
@@ -1030,7 +1091,9 @@ impl Heap {
                                 // C: PVEC_OBARRAY pushes every bucket;
                                 // fixnum-0 entries are no-ops when popped.
                                 Vectorlike::Obarray(o) => o.buckets[k],
-                                Vectorlike::Subr(_) => unreachable!("subrs have no slots"),
+                                Vectorlike::Subr(_) | Vectorlike::Bignum(_) => {
+                                    unreachable!("no slots")
+                                }
                             };
                             worklist.push(child);
                         }

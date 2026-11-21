@@ -38,3 +38,7 @@ pub use object::{
 pub use string::LispString;
 pub use symbol::*;
 pub use vector::{Subr, Vectorlike, MANY, UNEVALLED};
+
+/// The arbitrary-precision integer type behind bignums (pure Rust; C
+/// uses GMP). Re-exported so every crate shares one version.
+pub use num_bigint::BigInt;

@@ -1385,6 +1385,7 @@ pub fn string_to_number(
     if scan.state & LEAD_INT == 0 {
         return Ok((None, len)); // invalid syntax
     }
+    // Fast path if the integer (sans sign) fits in uintmax_t.
     if scan.state & INTOVERFLOW == 0 {
         let n = scan.n;
         if !scan.negative {
@@ -1395,7 +1396,16 @@ pub fn string_to_number(
             return Ok((Some(LispObject::from_fixnum((-(n as i128)) as i64)), len));
         }
     }
-    Err(ReadError::Error(
-        "integer literal exceeds fixnum range: bignums not yet ported (Phase 2)".into(),
-    ))
+    // C: trim any leading "+" and trailing nondigits, then return a
+    // bignum (make_bignum_str); the digits are the LEAD_INT run.
+    let positive = string.first() == Some(&b'+');
+    let mut digits_end = scan.signedp;
+    while digits_end < string.len() && digit_to_number(string[digits_end] as u32, base) >= 0 {
+        digits_end += 1;
+    }
+    let digits = &string[usize::from(positive)..digits_end];
+    match heap.make_integer_from_digits(digits, base) {
+        Some(obj) => Ok((Some(obj), len)),
+        None => Err(ReadError::Error("Invalid integer syntax".into())),
+    }
 }

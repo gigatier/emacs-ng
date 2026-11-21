@@ -2,18 +2,19 @@
 
 ## Current status
 
-**Phase 2 (evaluator) — in progress, core slice green (2026-11-21).**
-`crates/eval` evaluates Elisp: `eval_sub`, funcall/apply, interpreted
-closures, dynamic + lexical binding, the specpdl, catch/throw,
-condition-case, handler-bind, signals with C's handler search, all of
-eval.c's special forms, most of data.c, the list/plist/equality/mapping
-core of fns.c, and the alloc.c/print.c/lread.c primitives a REPL needs.
-The golden corpus (`tests/golden/*.el`, 5 files, ~560 forms incl. error
-cases) is **byte-identical** to the 30.2 oracle, also under GC stress
-(`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
-reached (Phase 1: 106/106 corpus files byte-identical).
-Next Phase 2 slices, in order: floatfns.c; bignums; hash tables
-(fns.c) + `#s(hash-table …)`; rest of fns.c (string ops, base64,
+**Phase 2 (evaluator) — in progress; core + numbers slices green
+(2026-11-21).** `crates/eval` evaluates Elisp: `eval_sub`,
+funcall/apply, interpreted closures, dynamic + lexical binding, the
+specpdl, catch/throw, condition-case, handler-bind, signals with C's
+handler search, all of eval.c's special forms, data.c with full
+bignum/float arithmetic, all of floatfns.c, the list/plist/equality/
+mapping core of fns.c, and the alloc.c/print.c/lread.c primitives a
+REPL needs. The golden corpus (`tests/golden/*.el`, 7 files, 816
+forms incl. error cases) is **byte-identical** to the 30.2 oracle, also
+under GC stress (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones
+previously reached (Phase 1: 106/106 corpus files byte-identical).
+Next Phase 2 slices, in order: hash tables (fns.c) + `#s(hash-table …)`
+(the gate for loading byte-run.el); rest of fns.c (string ops, base64,
 secure-hash); `format`/`format-message` (editfns.c, needed by subr.el);
 then the stretch goal — `load` byte-run.el, backquote.el, subr.el and
 run the corpus with `defun`/`defmacro`/`lambda` available.
@@ -126,7 +127,8 @@ doublings, interleaved uninterns):
 - `redirect` union variants (VARALIAS/LOCALIZED/FORWARDED) — Phase 2/3
   clients; documented on `Symbol`.
 - `garbage-collect`'s Lisp return value, `gc-cons-percentage` — Phase 2.
-- Bignum promotion on fixnum overflow — Phase 2 arithmetic.
+- Bignum promotion on fixnum overflow — done in Phase 2
+  (`Vectorlike::Bignum`, `Heap::make_integer`).
 
 ### Known divergences from C (deliberate)
 
@@ -225,7 +227,8 @@ doublings, interleaved uninterns):
 - `#^[...]` char-tables, `#&N` bool-vectors, `#[...]` byte-code objects.
 - `#@N` lazy doc strings (.elc only) and `load`-time machinery.
 - `\N{CHARACTER NAME}` (needs the Unicode name table; `\N{U+HEX}` works).
-- Bignum literals (fixnum-overflow reads error; Phase 2).
+- ~~Bignum literals~~ — done in Phase 2: `string_to_number` returns
+  bignums via `make_integer_from_digits`, the printer prints them.
 - Symbol shorthands (`read-symbol-shorthands`).
 - `print-circle` labeling (`print_preprocess`) — needs hash tables;
   the default print-circle-nil behaviors (backrefs, cyclic tails) are
@@ -322,12 +325,42 @@ doublings, interleaved uninterns):
 - [x] `aref`/`aset` (strings incl. unibyte→multibyte promotion and
       byte-length changes; records; closures), `interactive-form`,
       `command-modes`, `subr-arity`, `subr-name`
-- [x] Arithmetic (fixnum + float): `+ - * / % mod 1+ 1- max min logand
-      logior logxor lognot logcount ash = < > <= >= /=` with
-      `arithcompare`'s float/int tie-breaking, `number-to-string`,
-      `string-to-number` (base 2..16), `byteorder`,
+- [x] Arithmetic (fixnum, bignum, float): `+ - * / % mod 1+ 1- max min
+      logand logior logxor lognot logcount ash = < > <= >= /=` —
+      `arith_driver` (i64 checked ops, falling into
+      `bignum_arith_driver` / `float_arith_driver` exactly where C's
+      intmax_t overflows), `arithcompare` with the float/int
+      tie-breaking and the bignum/inf/NaN cases (`mpz_cmp_d`),
+      `integer_remainder`, `expt_integer` (±1/0 special cases, bignum
+      exponent → `overflow-error`), `number-to-string`,
+      `string-to-number` (base 2..16, bignums), `byteorder`,
       `most-positive-fixnum`/`most-negative-fixnum` constants
+- [x] bignum.c: `make_integer` with `make_bignum_bits`'s
+      `integer-width` check (`width < bits && 128 < bits`),
+      `make_int`, `double_to_integer`, `bignum_to_double`;
+      `integer-width` as a `DEFVAR_INT` (bignum/float assignment →
+      `overflow-error` / `wrong-type-argument integerp`). Invariant
+      kept in lisp-core: a `Vectorlike::Bignum` never holds a fixnum-
+      range value. Huge `ash`/`expt` results that the width check
+      would reject are refused before computing them (C computes then
+      rejects; observable behavior identical).
 - [x] character.c: `characterp`, `max-char`, `string`, `unibyte-string`
+
+### Ported from floatfns.c (complete: all 25 DEFUNs)
+
+- [x] `acos asin atan cos sin tan isnan copysign frexp ldexp exp expt
+      log sqrt abs float logb fceiling ffloor fround ftruncate ceiling
+      floor round truncate`
+- [x] `rounding_driver` with `rescale_for_division`,
+      `double_integer_scale`, the infinite-denominator shortcut, the
+      fixnum fast path (`ceiling2 floor2 truncate2 round2`) and the
+      bignum divisions (`rounddiv_q` round-half-even), `fmod_float`,
+      `emacs_rint`; `ilogb`/`scalbn`/`frexp` implemented on the IEEE
+      bit layout (subnormals included) rather than via libm
+- libm transcendental results come from Rust std → the platform libm,
+  the same library the oracle links on this machine; the corpus pins
+  exactly representable values plus `atan 1 1`, `exp 1`, `sqrt 2`
+  (correctly rounded on every libm we know of)
 
 ### Ported from fns.c (core subset)
 
@@ -335,7 +368,8 @@ doublings, interleaved uninterns):
       C's exact `CHECK_LIST_END` data (the dotted tail where C uses
       the advanced variable)
 - [x] `length safe-length length< length> length= proper-list-p nth
-      nthcdr (cycle-aware) elt take ntake memq memql member assq assoc
+      nthcdr (cycle-aware incl. the bignum-N modular fix-up) elt take
+      ntake memq memql member assq assoc
       (TESTFN) rassq rassoc delq delete nreverse reverse nconc append
       concat vconcat copy-sequence copy-alist substring
       substring-no-properties fillarray identity random`
@@ -374,16 +408,13 @@ doublings, interleaved uninterns):
 ### Differential coverage
 
 - `crates/eval/tests/golden.rs`: every `tests/golden/*.el` through
-  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 5/5 files
-  identical (special-forms, functions, data, fns, printing).
+  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 7/7 files
+  identical (special-forms 108 forms, functions 162, data 140, fns 164,
+  printing 69, bignum 95, floatfns 78).
 - GC stress (`REMACS_GC_STRESS=1`) over the same corpus: identical.
 
 ### Deferred within Phase 2 (next slices)
 
-- floatfns.c (all 25 DEFUNs).
-- Bignums: fixnum overflow currently signals `overflow-error` where C
-  promotes (`make_int`, `arith_driver`, `ash`, `string-to-number`,
-  reader literals). `TODO(bignum slice)` marks each site.
 - Hash tables (fns.c `make-hash-table` … `define-hash-table-test`,
   `sxhash-*`) and `#s(hash-table …)` read syntax; `internal_equal`'s
   cycle table is a Rust map until then.

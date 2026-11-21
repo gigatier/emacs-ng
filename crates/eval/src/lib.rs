@@ -41,6 +41,7 @@ pub mod alloc;
 pub mod data;
 pub mod errors;
 pub mod eval;
+pub mod floatfns;
 pub mod fns;
 pub mod interp;
 pub mod lread;

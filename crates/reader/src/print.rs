@@ -266,6 +266,7 @@ impl<'h> Printer<'h> {
                             Vector(usize, &'static str, &'static str),
                             Obarray(usize),
                             Subr(&'static str),
+                            Bignum(String),
                         }
                         let kind = match self.heap.vectorlike(obj) {
                             // C: print_stack_push_vector ("[", "]", ...)
@@ -276,8 +277,14 @@ impl<'h> Printer<'h> {
                             Vectorlike::Closure(v) => Kind::Vector(v.len(), "#[", "]"),
                             Vectorlike::Obarray(o) => Kind::Obarray(o.count()),
                             Vectorlike::Subr(s) => Kind::Subr(s.name),
+                            // C: print_bignum — decimal digits.
+                            Vectorlike::Bignum(b) => Kind::Bignum(b.to_string()),
                         };
                         match kind {
+                            Kind::Bignum(s) => {
+                                self.print_str(&s);
+                                self.depth -= 1;
+                            }
                             Kind::Vector(size, open, close) => {
                                 self.print_str(open);
                                 let print_size = match self.flags.length {

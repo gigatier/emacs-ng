@@ -50,6 +50,10 @@ pub enum Vectorlike {
     Closure(Vec<LispObject>),
     /// C: `PVEC_RECORD` — slot 0 is the type.
     Record(Vec<LispObject>),
+    /// C: `PVEC_BIGNUM` (`struct Lisp_Bignum`, src/bignum.h) — an integer
+    /// outside fixnum range. Invariant (C: `make_integer_mpz`): a bignum's
+    /// value never fits a fixnum.
+    Bignum(num_bigint::BigInt),
 }
 
 impl Default for Vectorlike {
@@ -65,14 +69,14 @@ impl Vectorlike {
     pub fn slots(&self) -> Option<&[LispObject]> {
         match self {
             Vectorlike::Normal(v) | Vectorlike::Closure(v) | Vectorlike::Record(v) => Some(v),
-            Vectorlike::Obarray(_) | Vectorlike::Subr(_) => None,
+            Vectorlike::Obarray(_) | Vectorlike::Subr(_) | Vectorlike::Bignum(_) => None,
         }
     }
 
     pub fn slots_mut(&mut self) -> Option<&mut [LispObject]> {
         match self {
             Vectorlike::Normal(v) | Vectorlike::Closure(v) | Vectorlike::Record(v) => Some(v),
-            Vectorlike::Obarray(_) | Vectorlike::Subr(_) => None,
+            Vectorlike::Obarray(_) | Vectorlike::Subr(_) | Vectorlike::Bignum(_) => None,
         }
     }
 }

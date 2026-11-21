@@ -1,16 +1,14 @@
 //! C: src/data.c — type predicates, cons and symbol cells, getting and
 //! setting symbol values (with aliases, constants, forwarding and
-//! watchers), arrays, and arithmetic.
+//! watchers), arrays, and arithmetic (fixnums, bignums, floats).
 //!
-//! Integer arithmetic is fixnum-only in this slice: where C promotes to
-//! a bignum (`bignum_arith_driver`), this signals `overflow-error` for
-//! now. Bignums are the next arithmetic slice (see PROGRESS.md).
 //! Bool-vectors, char-tables, markers and buffers are later phases'
 //! types; the predicates for them return nil and the operations on them
 //! are not defined.
 
 use lisp_core::character::{MAX_CHAR, char_string, string_char_and_length};
 use lisp_core::*;
+use num_traits::{FromPrimitive, Signed, ToPrimitive, Zero};
 use reader::float_to_string;
 
 use crate::interp::{EvalResult, Interp, Unwind};
@@ -33,14 +31,32 @@ impl Interp {
     // Predicates and simple accessors.
     // ----------------------------------------------------------------
 
-    /// C: `NUMBERP` (fixnum, bignum, float) — bignums pending.
+    /// C: `NUMBERP` (fixnum, bignum, float).
     pub fn numberp(&self, x: LispObject) -> bool {
-        x.is_fixnum() || x.is_float()
+        x.is_fixnum() || x.is_float() || self.heap.bignum(x).is_some()
     }
 
-    /// C: `INTEGERP` — fixnum or bignum (bignums pending).
+    /// C: `INTEGERP` — fixnum or bignum.
     pub fn integerp(&self, x: LispObject) -> bool {
-        x.is_fixnum()
+        self.heap.is_integer(x)
+    }
+
+    /// C: `CHECK_NUMBER`.
+    pub fn check_number(&mut self, x: LispObject) -> Result<(), Unwind> {
+        if self.numberp(x) {
+            Ok(())
+        } else {
+            Err(self.wrong_type_argument(Qnumberp, x))
+        }
+    }
+
+    /// C: `CHECK_INTEGER`.
+    pub fn check_integer(&mut self, x: LispObject) -> Result<(), Unwind> {
+        if self.integerp(x) {
+            Ok(())
+        } else {
+            Err(self.wrong_type_argument(Qintegerp, x))
+        }
     }
 
     /// C: `CHARACTERP`, src/character.h.
@@ -171,8 +187,10 @@ impl Interp {
     ) -> Result<(), Unwind> {
         let stored = match fwd {
             Fwd::Int => {
-                if !self.integerp(newval) {
-                    return Err(self.wrong_type_argument(Qintegerp, newval));
+                self.check_integer(newval)?;
+                if !newval.is_fixnum() {
+                    // C: integer_to_intmax fails → overflow-error.
+                    return Err(self.xsignal1(Qoverflow_error, newval));
                 }
                 newval
             }
@@ -505,13 +523,13 @@ impl Interp {
             return Ok(LispObject::from_fixnum(c as i64));
         }
         match self.heap.pvsize(array) {
-            Some(size) if self.heap.subr(array).is_none() && !self.heap.is_obarray(array) => {
+            Some(size) => {
                 if idxval < 0 || idxval as usize >= size {
                     return Err(self.args_out_of_range(array, idx));
                 }
                 Ok(self.heap.vector_ref(array, idxval as usize))
             }
-            _ => Err(self.wrong_type_argument(Qarrayp, array)),
+            None => Err(self.wrong_type_argument(Qarrayp, array)),
         }
     }
 
@@ -576,6 +594,69 @@ impl Interp {
     }
 
     // ----------------------------------------------------------------
+    // Integers. C: src/bignum.c helpers.
+    // ----------------------------------------------------------------
+
+    /// C: `make_integer_mpz` + `make_bignum_bits`'s `integer-width`
+    /// check: a fixnum when VALUE fits, a bignum otherwise, or
+    /// `overflow-error` when the value needs more than `integer-width`
+    /// bits (and more than twice the machine word).
+    pub fn make_integer(&mut self, value: BigInt) -> EvalResult {
+        let bits = value.bits();
+        let width = self.var_int(Qinteger_width);
+        if (width as u64) < bits && 128 < bits {
+            return Err(self.overflow_error());
+        }
+        Ok(self.heap.make_integer(value))
+    }
+
+    /// C: `make_int` for an `i128` result of two-fixnum arithmetic.
+    pub fn make_int(&mut self, n: i128) -> EvalResult {
+        if (MOST_NEGATIVE_FIXNUM as i128..=MOST_POSITIVE_FIXNUM as i128).contains(&n) {
+            Ok(LispObject::from_fixnum(n as i64))
+        } else {
+            self.make_integer(BigInt::from(n))
+        }
+    }
+
+    /// C: `bignum_integer` — the value of a Lisp integer as a `BigInt`.
+    /// Panics if X is not an integer (callers check).
+    pub fn integer_value(&self, x: LispObject) -> BigInt {
+        self.heap
+            .integer_value(x)
+            .expect("integer_value on non-integer")
+    }
+
+    /// C: `bignum_to_double` (`mpz_get_d_rounded` — nearest double).
+    pub fn bignum_to_double(&self, x: LispObject) -> f64 {
+        self.heap
+            .bignum(x)
+            .and_then(|b| b.to_f64())
+            .unwrap_or(f64::INFINITY)
+    }
+
+    /// C: `XFLOATINT` — a number as f64 (bignums rounded to nearest).
+    pub fn xfloatint(&self, x: LispObject) -> f64 {
+        if x.is_float() {
+            self.heap.float_value(x)
+        } else if let Some(n) = x.as_fixnum() {
+            n as f64
+        } else {
+            self.bignum_to_double(x)
+        }
+    }
+
+    /// C: `double_to_integer`, src/bignum.c — D truncated to an integer;
+    /// `overflow-error` unless finite.
+    pub fn double_to_integer(&mut self, d: f64) -> EvalResult {
+        if !d.is_finite() {
+            return Err(self.overflow_error());
+        }
+        let v = BigInt::from_f64(d.trunc()).expect("finite double converts");
+        self.make_integer(v)
+    }
+
+    // ----------------------------------------------------------------
     // Arithmetic. C: arith_driver and friends.
     // ----------------------------------------------------------------
 
@@ -597,30 +678,9 @@ impl Interp {
         }
     }
 
-    /// C: `XFLOATINT` — a number as f64.
-    pub fn xfloatint(&self, x: LispObject) -> f64 {
-        if x.is_float() {
-            self.heap.float_value(x)
-        } else {
-            x.xfixnum() as f64
-        }
-    }
-
-    /// C: `make_int` — a fixnum, or (pending bignums) `overflow-error`.
-    pub fn make_int(&mut self, n: i128) -> EvalResult {
-        if n >= MOST_NEGATIVE_FIXNUM as i128 && n <= MOST_POSITIVE_FIXNUM as i128 {
-            Ok(LispObject::from_fixnum(n as i64))
-        } else {
-            // TODO(bignum slice): promote to a bignum like make_integer_mpz.
-            Err(self.error_bignum_pending())
-        }
-    }
-
-    fn error_bignum_pending(&mut self) -> Unwind {
-        self.xsignal0(Qoverflow_error)
-    }
-
-    /// C: `arith_driver`, src/data.c (fixnum and float paths).
+    /// C: `arith_driver`, src/data.c: the fixnum fast path, falling
+    /// into `bignum_arith_driver` on overflow or a bignum argument, or
+    /// `float_arith_driver` on a float.
     pub fn arith_driver(
         &mut self,
         code: ArithOp,
@@ -631,64 +691,128 @@ impl Interp {
         debug_assert!(nargs >= 2);
         let mut argnum = 0usize;
         let mut val = val;
+        let mut accum: i64 = val.as_fixnum().unwrap_or(0);
         if val.is_fixnum() {
-            let mut accum: i128 = val.xfixnum() as i128;
             loop {
                 argnum += 1;
                 if argnum == nargs {
-                    return self.make_int(accum);
+                    return self.make_int(accum as i128);
                 }
                 val = self.check_number_coerce_marker(args[argnum])?;
+                // Set NEXT to the next value if it fits, else exit the loop.
                 let Some(next) = val.as_fixnum() else { break };
-                let next = next as i128;
-                accum = match code {
-                    ArithOp::Add => accum + next,
-                    ArithOp::Sub => accum - next,
-                    ArithOp::Mult => accum * next,
+                // Set ACCUM to the next operation's result if it fits,
+                // else exit the loop (C: intmax_t overflow).
+                let a = match code {
+                    ArithOp::Add => accum.checked_add(next),
+                    ArithOp::Mult => accum.checked_mul(next),
+                    ArithOp::Sub => accum.checked_sub(next),
                     ArithOp::Div => {
                         if next == 0 {
                             return Err(self.xsignal0(Qarith_error));
                         }
-                        accum / next
+                        // Cannot overflow: |accum| <= MOST_POSITIVE_FIXNUM.
+                        accum /= next;
+                        continue;
                     }
-                    ArithOp::Logand => accum & next,
-                    ArithOp::Logior => accum | next,
-                    ArithOp::Logxor => accum ^ next,
+                    ArithOp::Logand => {
+                        accum &= next;
+                        continue;
+                    }
+                    ArithOp::Logior => {
+                        accum |= next;
+                        continue;
+                    }
+                    ArithOp::Logxor => {
+                        accum ^= next;
+                        continue;
+                    }
                 };
-                // C exits the fixnum loop on intmax overflow and continues
-                // with bignums; i128 cannot overflow from two fixnums, and
-                // make_int reports the out-of-fixnum result.
-                if accum < MOST_NEGATIVE_FIXNUM as i128 || accum > MOST_POSITIVE_FIXNUM as i128 {
-                    // TODO(bignum slice): continue in bignum_arith_driver.
-                    if val.is_float() {
-                        break;
-                    }
-                    return Err(self.error_bignum_pending());
+                match a {
+                    Some(a) => accum = a,
+                    None => break,
                 }
             }
-            // val is a float here.
-            if !code.is_floating_point_op() {
-                return Err(self.wrong_type_argument(Qinteger_or_marker_p, val));
+            if val.is_fixnum() {
+                // intmax_t overflow in C → bignum driver with the current
+                // accumulator and this argument.
+                return self.bignum_arith_driver(code, args, argnum, BigInt::from(accum), val);
             }
-            let accum_f = accum as f64;
-            return self.floatop_arith_driver(
-                code,
-                args,
-                argnum,
-                accum_f,
-                self.heap.float_value(val),
-            );
         }
-        // val is a float: float_arith_driver.
+        if val.is_float() {
+            return self.float_arith_driver(code, args, argnum, accum as f64, val);
+        }
+        self.bignum_arith_driver(code, args, argnum, BigInt::from(accum), val)
+    }
+
+    fn bignum_step(&mut self, code: ArithOp, accum: BigInt, next: BigInt) -> EvalResult2 {
+        Ok(match code {
+            ArithOp::Add => accum + next,
+            ArithOp::Sub => accum - next,
+            ArithOp::Mult => accum * next,
+            ArithOp::Logand => accum & next,
+            ArithOp::Logior => accum | next,
+            ArithOp::Logxor => accum ^ next,
+            ArithOp::Div => {
+                if next.is_zero() {
+                    return Err(self.xsignal0(Qarith_error));
+                }
+                accum / next // mpz_tdiv_q: truncating
+            }
+        })
+    }
+
+    /// C: `bignum_arith_driver`.
+    fn bignum_arith_driver(
+        &mut self,
+        code: ArithOp,
+        args: &[LispObject],
+        argnum: usize,
+        iaccum: BigInt,
+        val: LispObject,
+    ) -> EvalResult {
+        let nargs = args.len();
+        let mut argnum = argnum;
+        let mut val = val;
+        let mut accum = if argnum == 0 {
+            self.integer_value(val)
+        } else {
+            let next = self.integer_value(val);
+            self.bignum_step(code, iaccum, next)?
+        };
+        loop {
+            argnum += 1;
+            if argnum == nargs {
+                return self.make_integer(accum);
+            }
+            val = self.check_number_coerce_marker(args[argnum])?;
+            if val.is_float() {
+                let d = accum.to_f64().unwrap_or(f64::INFINITY);
+                return self.float_arith_driver(code, args, argnum, d, val);
+            }
+            let next = self.integer_value(val);
+            accum = self.bignum_step(code, accum, next)?;
+        }
+    }
+
+    /// C: `float_arith_driver` — CODE must be a floating-point op.
+    fn float_arith_driver(
+        &mut self,
+        code: ArithOp,
+        args: &[LispObject],
+        argnum: usize,
+        accum: f64,
+        next: LispObject,
+    ) -> EvalResult {
         if !code.is_floating_point_op() {
-            return Err(self.wrong_type_argument(Qinteger_or_marker_p, val));
+            return Err(self.wrong_type_argument(Qinteger_or_marker_p, next));
         }
-        let next = self.heap.float_value(val);
-        self.floatop_arith_driver(code, args, 0, 0.0, next)
+        let nf = self.heap.float_value(next);
+        self.floatop_arith_driver(code, args, argnum, accum, nf)
     }
 
     /// C: `floatop_arith_driver`.
-    fn floatop_arith_driver(
+    pub fn floatop_arith_driver(
         &mut self,
         code: ArithOp,
         args: &[LispObject],
@@ -727,6 +851,26 @@ impl Interp {
         }
     }
 
+    /// C: `mpz_cmp_d` — compare the integer B with the finite double F:
+    /// -1, 0, 1.
+    fn bignum_cmp_double(b: &BigInt, f: f64) -> i64 {
+        debug_assert!(f.is_finite());
+        let fl = f.floor();
+        let fb = BigInt::from_f64(fl).expect("finite");
+        match b.cmp(&fb) {
+            std::cmp::Ordering::Less => -1,
+            std::cmp::Ordering::Greater => 1,
+            // b == floor(f): equal iff f is integral, else b < f.
+            std::cmp::Ordering::Equal => {
+                if fl == f {
+                    0
+                } else {
+                    -1
+                }
+            }
+        }
+    }
+
     /// C: `arithcompare`, src/data.c.
     pub fn arithcompare(
         &mut self,
@@ -745,7 +889,7 @@ impl Interp {
                 lt = f1 < f2;
                 eq = f1 == f2;
                 gt = f1 > f2;
-            } else {
+            } else if num2.is_fixnum() {
                 // Compare a float to an integer by converting the integer
                 // to a double, and breaking a tie with the integers.
                 let f2 = num2.xfixnum() as f64;
@@ -754,18 +898,61 @@ impl Interp {
                 gt = f1 > f2;
                 i1 = f2 as i64;
                 i2 = num2.xfixnum();
+            } else if f1.is_nan() {
+                lt = false;
+                eq = false;
+                gt = false;
+            } else if f1.is_infinite() {
+                i2 = if f1 > 0.0 { -1 } else { 1 };
+            } else {
+                let b2 = self.integer_value(num2);
+                i2 = Self::bignum_cmp_double(&b2, f1);
+            }
+        } else if num1.is_fixnum() {
+            if num2.is_float() {
+                let f1 = num1.xfixnum() as f64;
+                let f2 = self.heap.float_value(num2);
+                lt = f1 < f2;
+                eq = f1 == f2;
+                gt = f1 > f2;
+                i1 = num1.xfixnum();
+                i2 = f1 as i64;
+            } else if num2.is_fixnum() {
+                i1 = num1.xfixnum();
+                i2 = num2.xfixnum();
+            } else {
+                // A bignum never fits a fixnum: its sign decides.
+                i2 = if self.integer_value(num2).is_negative() {
+                    -1
+                } else {
+                    1
+                };
             }
         } else if num2.is_float() {
-            let f1 = num1.xfixnum() as f64;
             let f2 = self.heap.float_value(num2);
-            lt = f1 < f2;
-            eq = f1 == f2;
-            gt = f1 > f2;
-            i1 = num1.xfixnum();
-            i2 = f1 as i64;
+            if f2.is_nan() {
+                lt = false;
+                eq = false;
+                gt = false;
+            } else if f2.is_infinite() {
+                i1 = if f2 > 0.0 { -1 } else { 1 };
+            } else {
+                let b1 = self.integer_value(num1);
+                i1 = Self::bignum_cmp_double(&b1, f2);
+            }
+        } else if num2.is_fixnum() {
+            i1 = if self.integer_value(num1).is_negative() {
+                -1
+            } else {
+                1
+            };
         } else {
-            i1 = num1.xfixnum();
-            i2 = num2.xfixnum();
+            let (b1, b2) = (self.integer_value(num1), self.integer_value(num2));
+            i1 = match b1.cmp(&b2) {
+                std::cmp::Ordering::Less => -1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => 1,
+            };
         }
         if eq {
             // The two-double comparison either reported equality, or was
@@ -801,18 +988,42 @@ impl Interp {
         Ok(Qt)
     }
 
-    /// C: `integer_remainder` (fixnums).
+    /// C: `integer_remainder` — NUM % DEN (or NUM mod DEN if MODULO).
     fn integer_remainder(&mut self, num: LispObject, den: LispObject, modulo: bool) -> EvalResult {
-        let d = den.xfixnum();
-        if d == 0 {
-            return Err(self.xsignal0(Qarith_error));
+        if let Some(d) = den.as_fixnum() {
+            if d == 0 {
+                return Err(self.xsignal0(Qarith_error));
+            }
+            let mut r: i64 = if let Some(n) = num.as_fixnum() {
+                n.wrapping_rem(d)
+            } else {
+                // C: mpz_tdiv_ui on |d| then re-sign by the dividend.
+                let n = self.integer_value(num);
+                let rem = (&n % BigInt::from(d.unsigned_abs())).abs();
+                let r = rem.to_i64().unwrap_or(0);
+                if n.is_negative() { -r } else { r }
+            };
+            // If MODULO and the remainder has the wrong sign, fix it.
+            if modulo && (if d < 0 { r > 0 } else { r < 0 }) {
+                r += d;
+            }
+            return Ok(LispObject::from_fixnum(r));
         }
-        let mut r = num.xfixnum().wrapping_rem(d);
-        // If MODULO and the remainder has the wrong sign, fix it.
-        if modulo && (if d < 0 { r > 0 } else { r < 0 }) {
-            r += d;
+        let d = self.integer_value(den);
+        let n = self.integer_value(num);
+        let mut r = &n % &d; // truncating remainder (mpz_tdiv_r)
+        if modulo {
+            // If the remainder has the wrong sign, fix it.
+            let wrong = if d.is_negative() {
+                r.is_positive()
+            } else {
+                r.is_negative()
+            };
+            if wrong {
+                r += &d;
+            }
         }
-        Ok(LispObject::from_fixnum(r))
+        self.make_integer(r)
     }
 
     /// C: `fmod_float`, src/floatfns.c.
@@ -845,11 +1056,56 @@ impl Interp {
         if let Some(n) = number.as_fixnum() {
             return Ok(self.heap.make_unibyte_string(n.to_string().as_bytes()));
         }
+        if let Some(b) = self.heap.bignum(number) {
+            // C: bignum_to_string (number, 10).
+            let s = b.to_string();
+            return Ok(self.heap.make_unibyte_string(s.as_bytes()));
+        }
         if number.is_float() {
             let s = float_to_string(self.heap.float_value(number));
             return Ok(self.heap.make_unibyte_string(s.as_bytes()));
         }
         Err(self.wrong_type_argument(Qnumberp, number))
+    }
+
+    /// C: `expt_integer`, src/data.c — X ** Y for integers, Y >= 0.
+    pub fn expt_integer(&mut self, x: LispObject, y: LispObject) -> EvalResult {
+        // Special cases for -1 <= x <= 1, which never overflow.
+        if x == LispObject::from_fixnum(1) {
+            return Ok(x);
+        }
+        if x == LispObject::from_fixnum(0) {
+            return Ok(if x == y {
+                LispObject::from_fixnum(1)
+            } else {
+                x
+            });
+        }
+        if x == LispObject::from_fixnum(-1) {
+            let odd = if let Some(n) = y.as_fixnum() {
+                n & 1 != 0
+            } else {
+                self.integer_value(y).bit(0)
+            };
+            return Ok(if odd { x } else { LispObject::from_fixnum(1) });
+        }
+        let Some(exp) = y.as_fixnum() else {
+            // C: a bignum exponent never fits unsigned long here.
+            return Err(self.overflow_error());
+        };
+        // C computes the power (emacs_mpz_pow_ui's limb limit is far
+        // beyond any `integer-width`) and make_integer_mpz then rejects
+        // it. Skip the computation when a lower bound on the result's
+        // size already guarantees that rejection: |x| >= 2^(b-1) gives
+        // |x|^y >= 2^((b-1)y), i.e. at least (b-1)y+1 bits.
+        let base = self.integer_value(x);
+        let min_bits = (base.bits() as u128 - 1) * (exp as u128) + 1;
+        let width = self.var_int(Qinteger_width) as u128;
+        if min_bits > width.max(128) {
+            return Err(self.overflow_error());
+        }
+        let r = num_traits::Pow::pow(base, exp as u64);
+        self.make_integer(r)
     }
 
     /// C: `Ftype_of`.
@@ -884,6 +1140,7 @@ impl Interp {
             LispType::Vectorlike => match self.heap.vectorlike(object) {
                 Vectorlike::Normal(_) => Qvector,
                 Vectorlike::Obarray(_) => Qobarray,
+                Vectorlike::Bignum(_) => Qbignum,
                 Vectorlike::Subr(s) => {
                     if s.max_args == UNEVALLED {
                         Qspecial_form
@@ -911,6 +1168,8 @@ impl Interp {
         }
     }
 }
+
+type EvalResult2 = Result<BigInt, Unwind>;
 
 /// C: `restore_symbol_trapped_write` — unwind function.
 fn restore_symbol_trapped_write(it: &mut Interp, symbol: LispObject) {
@@ -1076,8 +1335,14 @@ fn f_integerp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
 fn f_integer_or_marker_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(bool_to_lisp(it.integerp(a[0])))
 }
-fn f_natnump(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0].as_fixnum().is_some_and(|n| n >= 0)))
+/// C: `Fnatnump`.
+fn f_natnump(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    if let Some(n) = a[0].as_fixnum() {
+        return Ok(bool_to_lisp(n >= 0));
+    }
+    Ok(bool_to_lisp(
+        it.heap.bignum(a[0]).is_some_and(|b| !b.is_negative()),
+    ))
 }
 fn f_numberp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(bool_to_lisp(it.numberp(a[0])))
@@ -1437,8 +1702,7 @@ fn f_string_to_number(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     match reader::string_to_number(&mut it.heap, &bytes[p..], b) {
         Ok((Some(v), _)) => Ok(v),
         Ok((None, _)) => Ok(LispObject::from_fixnum(0)),
-        // TODO(bignum slice): out-of-fixnum integer literals.
-        Err(_) => Err(it.error_bignum_pending()),
+        Err(e) => Err(it.read_error_to_unwind(e)),
     }
 }
 
@@ -1462,8 +1726,12 @@ fn f_minus(it: &mut Interp, a: &[LispObject]) -> EvalResult {
         if let Some(n) = x.as_fixnum() {
             return it.make_int(-(n as i128));
         }
-        let f = it.heap.float_value(x);
-        return Ok(it.heap.make_float(-f));
+        if x.is_float() {
+            let f = it.heap.float_value(x);
+            return Ok(it.heap.make_float(-f));
+        }
+        let b = it.integer_value(x);
+        return it.make_integer(-b);
     }
     it.arith_driver(ArithOp::Sub, a, x)
 }
@@ -1487,8 +1755,12 @@ fn f_quo(it: &mut Interp, a: &[LispObject]) -> EvalResult {
             }
             return Ok(LispObject::from_fixnum(1 / n));
         }
-        let f = it.heap.float_value(x);
-        return Ok(it.heap.make_float(1.0 / f));
+        if x.is_float() {
+            let f = it.heap.float_value(x);
+            return Ok(it.heap.make_float(1.0 / f));
+        }
+        // Dividing 1 by any bignum yields 0.
+        return Ok(LispObject::from_fixnum(0));
     }
     // Do all computation in floating-point if any arg is a float.
     for &arg in &a[2..] {
@@ -1553,74 +1825,110 @@ fn f_logxor(it: &mut Interp, a: &[LispObject]) -> EvalResult {
 }
 /// C: `Flogcount`.
 fn f_logcount(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if !it.integerp(a[0]) {
-        return Err(it.wrong_type_argument(Qintegerp, a[0]));
+    it.check_integer(a[0])?;
+    if let Some(n) = a[0].as_fixnum() {
+        let v: u64 = if n < 0 { (-1 - n) as u64 } else { n as u64 };
+        return Ok(LispObject::from_fixnum(v.count_ones() as i64));
     }
-    let n = a[0].xfixnum();
-    let v: u64 = if n < 0 { (-1 - n) as u64 } else { n as u64 };
-    Ok(LispObject::from_fixnum(v.count_ones() as i64))
+    let b = it.integer_value(a[0]);
+    // C: popcount of the complement for negatives.
+    let nonneg = if b.is_negative() { !b } else { b };
+    Ok(LispObject::from_fixnum(
+        nonneg.magnitude().count_ones() as i64
+    ))
 }
 /// C: `Fash`.
 fn f_ash(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     let (value, count) = (a[0], a[1]);
-    if !it.integerp(value) {
-        return Err(it.wrong_type_argument(Qintegerp, value));
-    }
-    if !it.integerp(count) {
-        return Err(it.wrong_type_argument(Qintegerp, count));
-    }
-    let c = count.xfixnum();
-    let v = value.xfixnum();
+    it.check_integer(value)?;
+    it.check_integer(count)?;
+    let Some(c) = count.as_fixnum() else {
+        // A bignum COUNT.
+        if value == LispObject::from_fixnum(0) {
+            return Ok(value);
+        }
+        if it.integer_value(count).is_negative() {
+            let neg = if let Some(v) = value.as_fixnum() {
+                v < 0
+            } else {
+                it.integer_value(value).is_negative()
+            };
+            return Ok(LispObject::from_fixnum(if neg { -1 } else { 0 }));
+        }
+        return Err(it.overflow_error());
+    };
     if c <= 0 {
         if c == 0 {
             return Ok(value);
         }
-        let shift = -c;
-        let result = if shift < 64 {
-            v >> shift
-        } else if v < 0 {
-            -1
-        } else {
-            0
-        };
-        return Ok(LispObject::from_fixnum(result));
-    }
-    // Left shift: compute in i128 when it fits a fixnum.
-    if v == 0 {
-        return Ok(value);
-    }
-    if c < 127 {
-        let r = (v as i128).checked_shl(c as u32);
-        if let Some(r) = r
-            && (r >> c) == v as i128
-        {
-            return it.make_int(r);
+        if let Some(v) = value.as_fixnum() {
+            let shift = -c;
+            let result = if shift < 64 {
+                v >> shift
+            } else if v < 0 {
+                -1
+            } else {
+                0
+            };
+            return Ok(LispObject::from_fixnum(result));
         }
     }
-    // TODO(bignum slice).
-    Err(it.error_bignum_pending())
+    let zval = it.integer_value(value);
+    if c < 0 {
+        // mpz_fdiv_q_2exp: arithmetic (floor) shift.
+        let shift = (-c) as u64;
+        if shift > u32::MAX as u64 {
+            return Ok(LispObject::from_fixnum(if zval.is_negative() {
+                -1
+            } else {
+                0
+            }));
+        }
+        return it.make_integer(zval >> (shift as usize));
+    }
+    // C: emacs_mpz_mul_2exp, then make_integer_mpz's integer-width
+    // check. The result has exactly bits(VALUE) + COUNT bits (0 stays
+    // 0), so the rejection is decided without computing it.
+    if zval.is_zero() {
+        return Ok(LispObject::from_fixnum(0));
+    }
+    let width = it.var_int(Qinteger_width).max(128) as u64;
+    if zval.bits() + c as u64 > width {
+        return Err(it.overflow_error());
+    }
+    it.make_integer(zval << (c as usize))
 }
 fn f_add1(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     let n = it.check_number_coerce_marker(a[0])?;
     if let Some(i) = n.as_fixnum() {
         return it.make_int(i as i128 + 1);
     }
-    let f = it.heap.float_value(n);
-    Ok(it.heap.make_float(1.0 + f))
+    if n.is_float() {
+        let f = it.heap.float_value(n);
+        return Ok(it.heap.make_float(1.0 + f));
+    }
+    let b = it.integer_value(n) + 1;
+    it.make_integer(b)
 }
 fn f_sub1(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     let n = it.check_number_coerce_marker(a[0])?;
     if let Some(i) = n.as_fixnum() {
         return it.make_int(i as i128 - 1);
     }
-    let f = it.heap.float_value(n);
-    Ok(it.heap.make_float(-1.0 + f))
+    if n.is_float() {
+        let f = it.heap.float_value(n);
+        return Ok(it.heap.make_float(-1.0 + f));
+    }
+    let b = it.integer_value(n) - 1;
+    it.make_integer(b)
 }
 fn f_lognot(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if !it.integerp(a[0]) {
-        return Err(it.wrong_type_argument(Qintegerp, a[0]));
+    it.check_integer(a[0])?;
+    if let Some(n) = a[0].as_fixnum() {
+        return Ok(LispObject::from_fixnum(!n));
     }
-    Ok(LispObject::from_fixnum(!a[0].xfixnum()))
+    let b = !it.integer_value(a[0]);
+    it.make_integer(b)
 }
 /// C: `Fbyteorder` — 108 (`l`) on every supported target.
 fn f_byteorder(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
@@ -1787,6 +2095,8 @@ pub fn syms_of_data(it: &mut Interp) {
     );
     it.heap.symbol_mut(Qmost_negative_fixnum).trapped_write = TrappedWrite::NoWrite;
     it.defvar_bool(Qsymbols_with_pos_enabled, false);
+    // C: init_bignum — integer_width = 1 << 16 (DEFVAR_INT in alloc.c).
+    it.defvar_int(Qinteger_width, 1 << 16);
 
     it.defsubr("add-variable-watcher", 2, 2, f_add_variable_watcher);
     it.defsubr("remove-variable-watcher", 2, 2, f_remove_variable_watcher);

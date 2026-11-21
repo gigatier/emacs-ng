@@ -373,6 +373,7 @@ builtin_symbols! {
     (most_negative_fixnum, Qmost_negative_fixnum, "most-negative-fixnum"),
     (file_error, Qfile_error, "file-error"),
     (error_message_string, Qerror_message_string, "error-message-string"),
+    (integer_width, Qinteger_width, "integer-width"),
 }
 
 /// Number of builtin symbols; the first `N_BUILTIN_SYMBOLS` arena slots

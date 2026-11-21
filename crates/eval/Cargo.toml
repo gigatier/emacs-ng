@@ -11,6 +11,9 @@ workspace = true
 
 [dependencies]
 lisp-core = { path = "../lisp-core" }
+num-bigint = "0.4"
+num-integer = "0.1"
+num-traits = "0.2"
 reader = { path = "../reader" }
 
 [dev-dependencies]
