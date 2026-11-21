@@ -5,8 +5,8 @@
 //! Variants are added as their phases arrive (bool-vectors, char-tables,
 //! hash tables, buffers, ...).
 
-use crate::object::LispObject;
 use crate::obarray::Obarray;
+use crate::object::LispObject;
 
 /// C: `MANY`, `enum maxargs`, src/lisp.h — a subr taking `&rest` args.
 pub const MANY: i16 = -2;

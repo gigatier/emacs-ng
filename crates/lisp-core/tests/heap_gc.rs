@@ -243,14 +243,12 @@ fn stale_next_chain_keeps_successors_alive_like_c() {
     let mut heap = Heap::new();
     let oa = heap.make_obarray(2); // 4 buckets
     let candidates: Vec<String> = (0..100).map(|i| format!("probe-{i}")).collect();
-    let bucket_of = |heap: &Heap, name: &str| match heap.oblookup_in(
-        oa,
-        name.as_bytes(),
-        name.chars().count(),
-    ) {
-        lisp_core::ObLookup::NotFound { bucket } => bucket,
-        lisp_core::ObLookup::Found { .. } => unreachable!("nothing interned yet"),
-    };
+    let bucket_of =
+        |heap: &Heap, name: &str| match heap.oblookup_in(oa, name.as_bytes(), name.chars().count())
+        {
+            lisp_core::ObLookup::NotFound { bucket } => bucket,
+            lisp_core::ObLookup::Found { .. } => unreachable!("nothing interned yet"),
+        };
     let first_bucket = bucket_of(&heap, &candidates[0]);
     let collider = candidates[1..]
         .iter()
@@ -273,5 +271,8 @@ fn stale_next_chain_keeps_successors_alive_like_c() {
 
     heap.pop_root();
     let stats = heap.garbage_collect();
-    assert_eq!(stats.freed_symbols, 2, "both collected once truly unreachable");
+    assert_eq!(
+        stats.freed_symbols, 2,
+        "both collected once truly unreachable"
+    );
 }

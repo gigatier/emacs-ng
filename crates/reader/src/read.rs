@@ -8,13 +8,13 @@
 use std::collections::{HashMap, HashSet};
 
 use lisp_core::character::{
-    byte8_to_char, char_byte8_p, char_string, char_to_byte8, multibyte_chars_in_text,
-    str_as_unibyte, string_char_and_length, CHAR_ALT, CHAR_CTL, CHAR_HYPER, CHAR_META,
-    CHAR_MODIFIER_MASK, CHAR_SHIFT, CHAR_SUPER, MAX_UNICODE_CHAR,
+    CHAR_ALT, CHAR_CTL, CHAR_HYPER, CHAR_META, CHAR_MODIFIER_MASK, CHAR_SHIFT, CHAR_SUPER,
+    MAX_UNICODE_CHAR, byte8_to_char, char_byte8_p, char_string, char_to_byte8,
+    multibyte_chars_in_text, str_as_unibyte, string_char_and_length,
 };
 use lisp_core::{
-    Heap, LispObject, Qbackquote, Qcomma, Qcomma_at, Qfunction, Qhash_table, Qnil, Qquote,
-    MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM,
+    Heap, LispObject, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM, Qbackquote, Qcomma, Qcomma_at,
+    Qfunction, Qhash_table, Qnil, Qquote,
 };
 
 /// C: `enum Lisp_Closure` slot indices, src/lisp.h.
@@ -79,7 +79,10 @@ enum StackEntry {
     /// C: `RE_special` — quote/function/backquote/comma/comma-at.
     Special { symbol: LispObject },
     /// C: `RE_numbered` — `#N=`.
-    Numbered { number: i64, placeholder: LispObject },
+    Numbered {
+        number: i64,
+        placeholder: LispObject,
+    },
 }
 
 /// Streaming reader over a source string.
@@ -107,7 +110,11 @@ pub fn read_from_string(heap: &mut Heap, src: &str) -> RResult<(LispObject, usiz
 /// it, or `None` at end of input. This is the per-form step of C's
 /// `readevalloop`, so an evaluator can read and evaluate forms one at a
 /// time (later forms may depend on earlier evaluation).
-pub fn read_next_form(heap: &mut Heap, src: &str, start: usize) -> RResult<Option<(LispObject, usize)>> {
+pub fn read_next_form(
+    heap: &mut Heap,
+    src: &str,
+    start: usize,
+) -> RResult<Option<(LispObject, usize)>> {
     let mut r = Reader::new(heap, &src[start..]);
     match r.next_form()? {
         None => Ok(None),
@@ -273,9 +280,7 @@ impl<'h, 's> Reader<'h, 's> {
                             continue 'read_obj;
                         }
                         Some(a) if a == '&' as u32 => {
-                            return Err(ReadError::Error(
-                                "#&N bool-vectors not yet ported".into(),
-                            ));
+                            return Err(ReadError::Error("#&N bool-vectors not yet ported".into()));
                         }
                         Some(b) if b == '!' as u32 => {
                             // Shebang: skip the rest of the line.
@@ -336,9 +341,7 @@ impl<'h, 's> Reader<'h, 's> {
                                         n = n
                                             .checked_mul(10)
                                             .and_then(|n| n.checked_add((d2 as u8 - b'0') as i64))
-                                            .ok_or_else(|| {
-                                                ReadError::InvalidSyntax("#".into())
-                                            })?;
+                                            .ok_or_else(|| ReadError::InvalidSyntax("#".into()))?;
                                     }
                                     other => break other,
                                 }
@@ -989,8 +992,7 @@ impl<'h, 's> Reader<'h, 's> {
                     let mut i: u32 = 0;
                     for _ in 0..unicode_hex_count {
                         let c = self.read_char();
-                        let digit =
-                            c.and_then(char::from_u32).and_then(|c| c.to_digit(16));
+                        let digit = c.and_then(char::from_u32).and_then(|c| c.to_digit(16));
                         match digit {
                             None => {
                                 return Err(ReadError::Error(
@@ -1182,11 +1184,7 @@ impl<'h, 's> Reader<'h, 's> {
         if subtree == placeholder {
             return object;
         }
-        if subtree.is_symbol()
-            || subtree.is_fixnum()
-            || subtree.is_float()
-            || subtree.is_string()
-        {
+        if subtree.is_symbol() || subtree.is_fixnum() || subtree.is_float() || subtree.is_string() {
             return subtree;
         }
         if seen.contains(&subtree) {
@@ -1268,7 +1266,11 @@ fn scan_number(string: &[u8], base: u32) -> NumScan {
     };
 
     let leading_digit = digit_to_number(at(cp), base);
-    let mut n: u64 = if leading_digit >= 0 { leading_digit as u64 } else { 0 };
+    let mut n: u64 = if leading_digit >= 0 {
+        leading_digit as u64
+    } else {
+        0
+    };
     if leading_digit >= 0 {
         state |= LEAD_INT;
         loop {

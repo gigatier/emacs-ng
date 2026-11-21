@@ -6,7 +6,7 @@
 //! characters as their raw byte.
 
 use lisp_core::character::{
-    byte8_to_char, char_string, char_to_byte8, string_char_and_length, MAX_5_BYTE_CHAR,
+    MAX_5_BYTE_CHAR, byte8_to_char, char_string, char_to_byte8, string_char_and_length,
 };
 use lisp_core::{
     Heap, Interned, LispObject, LispType, Qbackquote, Qcomma, Qcomma_at, Qfunction, Qquote,
@@ -468,8 +468,7 @@ impl<'h> Printer<'h> {
         }
 
         // C: a string with intervals prints as #("..." START END PLIST ...).
-        let intervals: Vec<(usize, usize, LispObject)> =
-            self.heap.string(obj).intervals().to_vec();
+        let intervals: Vec<(usize, usize, LispObject)> = self.heap.string(obj).intervals().to_vec();
         if !intervals.is_empty() {
             self.print_str("#(");
         }
@@ -495,7 +494,11 @@ impl<'h> Printer<'h> {
                 self.octalout(b, next_is_octal);
             } else if (c == '\n' as u32 || c == 0x0C) && self.flags.escape_newlines {
                 self.printchar('\\' as u32);
-                self.printchar(if c == '\n' as u32 { 'n' as u32 } else { 'f' as u32 });
+                self.printchar(if c == '\n' as u32 {
+                    'n' as u32
+                } else {
+                    'f' as u32
+                });
             } else if c == '"' as u32 || c == '\\' as u32 {
                 self.printchar('\\' as u32);
                 self.printchar(c);

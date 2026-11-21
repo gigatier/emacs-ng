@@ -29,15 +29,15 @@ mod symbol;
 mod vector;
 
 pub use cons::Cons;
-pub use heap::{GcStats, Heap, ObLookup, GC_DEFAULT_THRESHOLD};
-pub use obarray::{Obarray, OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BITS};
+pub use heap::{GC_DEFAULT_THRESHOLD, GcStats, Heap, ObLookup};
+pub use obarray::{OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BITS, Obarray};
 pub use object::{
-    LispObject, LispType, FIXNUM_BITS, GCTYPEBITS, INTTYPEBITS, MOST_NEGATIVE_FIXNUM,
+    FIXNUM_BITS, GCTYPEBITS, INTTYPEBITS, LispObject, LispType, MOST_NEGATIVE_FIXNUM,
     MOST_POSITIVE_FIXNUM,
 };
 pub use string::LispString;
 pub use symbol::*;
-pub use vector::{Subr, Vectorlike, MANY, UNEVALLED};
+pub use vector::{MANY, Subr, UNEVALLED, Vectorlike};
 
 /// The arbitrary-precision integer type behind bignums (pure Rust; C
 /// uses GMP). Re-exported so every crate shares one version.

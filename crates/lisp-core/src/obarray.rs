@@ -87,11 +87,13 @@ pub(crate) fn hash_string(bytes: &[u8]) -> u64 {
         let mut p = 0;
         let mut tail: u64 = 0;
         if len - p >= 4 {
-            tail = (tail << 32) + u64::from(u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap()));
+            tail =
+                (tail << 32) + u64::from(u32::from_le_bytes(bytes[p..p + 4].try_into().unwrap()));
             p += 4;
         }
         if len - p >= 2 {
-            tail = (tail << 16) + u64::from(u16::from_le_bytes(bytes[p..p + 2].try_into().unwrap()));
+            tail =
+                (tail << 16) + u64::from(u16::from_le_bytes(bytes[p..p + 2].try_into().unwrap()));
             p += 2;
         }
         if p < len {
@@ -136,9 +138,19 @@ mod tests {
     fn index_is_always_in_range() {
         for bits in [0u32, 1, 3, 15] {
             let oa = Obarray::with_bits(bits);
-            for name in ["", "a", "ab", "abc", "abcd", "abcdefg", "exactly8",
-                         "ninebytes", "a-much-longer-symbol-name-indeed",
-                         "λ", "héllo-wörld"] {
+            for name in [
+                "",
+                "a",
+                "ab",
+                "abc",
+                "abcd",
+                "abcdefg",
+                "exactly8",
+                "ninebytes",
+                "a-much-longer-symbol-name-indeed",
+                "λ",
+                "héllo-wörld",
+            ] {
                 assert!(oa.index_for(name.as_bytes()) < oa.size());
             }
         }

@@ -81,7 +81,9 @@ impl<T: Default> Arena<T> {
     /// Never triggers GC (see the crate-level invariant).
     pub(crate) fn alloc(&mut self, value: T) -> u32 {
         self.live_count += 1;
-        if self.reuse_freed && let Some(idx) = self.free.pop() {
+        if self.reuse_freed
+            && let Some(idx) = self.free.pop()
+        {
             debug_assert!(!self.live.get(idx as usize));
             self.slots[idx as usize] = value;
             self.live.set(idx as usize);

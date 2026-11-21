@@ -124,8 +124,17 @@ mod tests {
     fn nonfinite() {
         assert_eq!(float_to_string(f64::INFINITY), "1.0e+INF");
         assert_eq!(float_to_string(f64::NEG_INFINITY), "-1.0e+INF");
-        assert_eq!(float_to_string(f64::from_bits(0x7FF8_0000_0000_0000)), "0.0e+NaN");
-        assert_eq!(float_to_string(f64::from_bits(0xFFF8_0000_0000_0000)), "-0.0e+NaN");
-        assert_eq!(float_to_string(f64::from_bits(0x7FF8_0000_0000_0001)), "1.0e+NaN");
+        assert_eq!(
+            float_to_string(f64::from_bits(0x7FF8_0000_0000_0000)),
+            "0.0e+NaN"
+        );
+        assert_eq!(
+            float_to_string(f64::from_bits(0xFFF8_0000_0000_0000)),
+            "-0.0e+NaN"
+        );
+        assert_eq!(
+            float_to_string(f64::from_bits(0x7FF8_0000_0000_0001)),
+            "1.0e+NaN"
+        );
     }
 }

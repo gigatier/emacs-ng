@@ -2,7 +2,7 @@
 //! emacs-30.2 C source (validated wholesale by the differential tests).
 
 use lisp_core::{Heap, Qnil};
-use reader::{prin1_to_bytes, prin1_to_string, read_all_forms, read_from_string, PrintFlags};
+use reader::{PrintFlags, prin1_to_bytes, prin1_to_string, read_all_forms, read_from_string};
 
 fn rt(src: &str) -> String {
     let mut heap = Heap::new();
@@ -132,10 +132,7 @@ fn symbols() {
         let mut heap = Heap::new();
         let name = heap.make_string("1");
         let sym = heap.make_symbol(name);
-        assert_eq!(
-            prin1_to_string(&heap, sym, &PrintFlags::default()),
-            "\\1"
-        );
+        assert_eq!(prin1_to_string(&heap, sym, &PrintFlags::default()), "\\1");
     }
     // Leading dot / question mark.
     assert_eq!(rt("\\.foo"), "\\.foo");
@@ -159,7 +156,10 @@ fn gensyms() {
     let mut heap = Heap::new();
     let (obj, _) = read_from_string(&mut heap, "#:wobble").unwrap();
     // Default print-gensym nil: prints bare.
-    assert_eq!(prin1_to_string(&heap, obj, &PrintFlags::default()), "wobble");
+    assert_eq!(
+        prin1_to_string(&heap, obj, &PrintFlags::default()),
+        "wobble"
+    );
     // print-gensym t: #: prefix.
     let flags = PrintFlags {
         gensym: true,
@@ -249,11 +249,8 @@ fn print_length_and_level() {
 #[test]
 fn comments_and_whitespace() {
     let mut heap = Heap::new();
-    let forms = read_all_forms(
-        &mut heap,
-        "; leading comment\n  1 ;; mid\n 2\n;trailing\n",
-    )
-    .unwrap();
+    let forms =
+        read_all_forms(&mut heap, "; leading comment\n  1 ;; mid\n 2\n;trailing\n").unwrap();
     let printed: Vec<String> = forms
         .iter()
         .map(|&f| prin1_to_string(&heap, f, &PrintFlags::default()))
@@ -295,7 +292,10 @@ fn errors() {
         ("#1=#1#", "self ref"),
         ("?\\x", "x without digits"),
         ("#xg", "bad radix digit"),
-        ("#(\"ab\" 0 2 (x 1 . y))", "dotted plist (oracle errors too)"),
+        (
+            "#(\"ab\" 0 2 (x 1 . y))",
+            "dotted plist (oracle errors too)",
+        ),
         ("#(\"ab\" 0 5 (x 1))", "props end out of range"),
         ("#(\"ab\" 0 2)", "incomplete props triple"),
         ("#(1 0 1 nil)", "props head not a string"),
@@ -303,10 +303,7 @@ fn errors() {
         let r = read_from_string(&mut heap, src);
         assert!(r.is_err(), "{what}: {src} should fail, got {r:?}");
     }
-    assert_eq!(
-        read_from_string(&mut heap, ""),
-        Err(ReadError::EndOfFile)
-    );
+    assert_eq!(read_from_string(&mut heap, ""), Err(ReadError::EndOfFile));
     // But next_form treats pure-whitespace input as a clean end.
     let mut r = reader::Reader::new(&mut heap, "  ;; nothing\n");
     assert_eq!(r.next_form(), Ok(None));

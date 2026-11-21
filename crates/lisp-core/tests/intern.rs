@@ -1,7 +1,7 @@
 //! Interning semantics, validated against the behavior of
 //! src/lread.c at emacs-30.2.
 
-use lisp_core::{Heap, Interned, TrappedWrite, Qnil, Qt, Qunbound};
+use lisp_core::{Heap, Interned, Qnil, Qt, Qunbound, TrappedWrite};
 
 #[test]
 fn intern_returns_eq_symbol_for_same_name() {
@@ -12,10 +12,7 @@ fn intern_returns_eq_symbol_for_same_name() {
     assert_eq!(a1, a2, "same name interns to the same (eq) symbol");
     assert_ne!(a1, b);
     assert_eq!(heap.symbol_name(a1), "alpha");
-    assert_eq!(
-        heap.symbol(a1).interned,
-        Interned::InternedInInitialObarray
-    );
+    assert_eq!(heap.symbol(a1).interned, Interned::InternedInInitialObarray);
 }
 
 #[test]
@@ -131,8 +128,15 @@ fn unintern_with_symbol_argument_only_removes_that_symbol() {
     let name = heap.symbol(interned).name;
     let imposter = heap.make_symbol(name);
 
-    assert!(!heap.unintern(imposter, oa), "uninterned imposter removes nothing");
-    assert_eq!(heap.intern_soft("victim"), interned, "victim still interned");
+    assert!(
+        !heap.unintern(imposter, oa),
+        "uninterned imposter removes nothing"
+    );
+    assert_eq!(
+        heap.intern_soft("victim"),
+        interned,
+        "victim still interned"
+    );
 
     assert!(heap.unintern(interned, oa));
     assert_eq!(heap.intern_soft("victim"), Qnil);

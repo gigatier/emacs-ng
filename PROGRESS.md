@@ -37,10 +37,9 @@ run the corpus with `defun`/`defmacro`/`lambda` available.
   this date every oracle-backed test had been silently skipping (brew
   keg removed) while reporting `ok`; that silent-skip path no longer
   exists.
-- Toolchain: stable workspace layout, edition 2024. `cargo fmt --check`
-  has pre-existing drift in the June sources (import ordering etc.);
-  only files touched on 2026-11-21 are fmt-clean. A formatting-only
-  commit is pending.
+- Toolchain: stable workspace layout, edition 2024. The workspace is
+  `cargo fmt --all --check` clean and `cargo clippy --workspace
+  --all-targets` clean (formatting-only commit landed 2026-11-21).
 
 ## Unsafe ledger
 

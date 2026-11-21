@@ -23,12 +23,12 @@
 
 use crate::arena::Arena;
 use crate::cons::Cons;
-use crate::obarray::{Obarray, INITIAL_OBARRAY_BITS, OBARRAY_MAX_BITS};
-use crate::object::{LispObject, LispType, SymbolIdx, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM};
+use crate::obarray::{INITIAL_OBARRAY_BITS, OBARRAY_MAX_BITS, Obarray};
+use crate::object::{LispObject, LispType, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM, SymbolIdx};
 use crate::string::LispString;
 use crate::symbol::{
-    Interned, Redirect, Symbol, TrappedWrite, BUILTIN_SYMBOL_NAMES, N_BUILTIN_SYMBOLS, Qnil, Qt,
-    Qunbound,
+    BUILTIN_SYMBOL_NAMES, Interned, N_BUILTIN_SYMBOLS, Qnil, Qt, Qunbound, Redirect, Symbol,
+    TrappedWrite,
 };
 use crate::vector::{Subr, Vectorlike};
 
@@ -260,7 +260,9 @@ impl Heap {
     pub fn make_obarray(&mut self, bits: u32) -> LispObject {
         assert!(bits <= OBARRAY_MAX_BITS);
         self.account_alloc(size_of::<Vectorlike>() + (1usize << bits) * size_of::<LispObject>());
-        let idx = self.vectors.alloc(Vectorlike::Obarray(Obarray::with_bits(bits)));
+        let idx = self
+            .vectors
+            .alloc(Vectorlike::Obarray(Obarray::with_bits(bits)));
         LispObject::from_vector_index(crate::object::VectorIdx(idx))
     }
 
@@ -410,7 +412,13 @@ impl Heap {
     /// Replace a string's contents in place (C: `SSET`, `STRING_SET_MULTIBYTE`
     /// and `resize_string_data` in `Faset`). Text property intervals are
     /// kept; callers preserve the character count.
-    pub fn string_set_contents(&mut self, string: LispObject, data: Vec<u8>, nchars: usize, multibyte: bool) {
+    pub fn string_set_contents(
+        &mut self,
+        string: LispObject,
+        data: Vec<u8>,
+        nchars: usize,
+        multibyte: bool,
+    ) {
         let s = self.strings.get_mut(string.string_idx().0);
         s.data = data;
         s.nchars = nchars;
@@ -432,8 +440,7 @@ impl Heap {
     /// the reader can create them.)
     pub fn symbol_name(&self, symbol: LispObject) -> &str {
         let name = self.symbol(symbol).name;
-        core::str::from_utf8(self.string(name).bytes())
-            .expect("symbol name is not valid UTF-8")
+        core::str::from_utf8(self.string(name).bytes()).expect("symbol name is not valid UTF-8")
     }
 
     /// C: `ASIZE` / `PVSIZE`, src/lisp.h — the slot count of a vector,
@@ -453,7 +460,10 @@ impl Heap {
         if !obj.is_vectorlike() {
             return None;
         }
-        self.vectors.get(obj.vector_idx().0).slots().map(<[LispObject]>::len)
+        self.vectors
+            .get(obj.vector_idx().0)
+            .slots()
+            .map(<[LispObject]>::len)
     }
 
     /// C: `AREF`, src/lisp.h (vectors, closures, records).
@@ -474,8 +484,7 @@ impl Heap {
 
     /// C: `VECTORP` — a *plain* vector (not a pseudovector).
     pub fn is_plain_vector(&self, obj: LispObject) -> bool {
-        obj.is_vectorlike()
-            && matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Normal(_))
+        obj.is_vectorlike() && matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Normal(_))
     }
 
     /// C: `CLOSUREP`.
@@ -486,8 +495,7 @@ impl Heap {
 
     /// C: `RECORDP`.
     pub fn is_record(&self, obj: LispObject) -> bool {
-        obj.is_vectorlike()
-            && matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Record(_))
+        obj.is_vectorlike() && matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Record(_))
     }
 
     /// C: `SUBRP` + `XSUBR` — the descriptor if OBJ is a subr.
@@ -626,12 +634,7 @@ impl Heap {
     /// char length, and bytes — so a unibyte and a multibyte symbol name
     /// with identical bytes but different char counts are distinct,
     /// exactly as in C.
-    pub fn oblookup_in(
-        &self,
-        obarray: LispObject,
-        name_bytes: &[u8],
-        nchars: usize,
-    ) -> ObLookup {
+    pub fn oblookup_in(&self, obarray: LispObject, name_bytes: &[u8], nchars: usize) -> ObLookup {
         let oa = self.obarray(obarray);
         let bucket = oa.index_for(name_bytes);
         let head = oa.buckets[bucket];
@@ -672,8 +675,8 @@ impl Heap {
         // C: keywords interned in the initial obarray become self-valued
         // constants and are marked special.
         let name = self.symbols.get(sidx.0).name;
-        let starts_with_colon = self.strings.get(name.string_idx().0).bytes().first()
-            == Some(&b':');
+        let starts_with_colon =
+            self.strings.get(name.string_idx().0).bytes().first() == Some(&b':');
         if starts_with_colon && in_initial {
             let s = self.symbols.get_mut(sidx.0);
             s.trapped_write = TrappedWrite::NoWrite;
@@ -687,8 +690,11 @@ impl Heap {
         oa.count += 1;
         let needs_grow = oa.count > oa.size();
 
-        self.symbols.get_mut(sidx.0).next =
-            if head.is_symbol() { Some(head.symbol_idx()) } else { None };
+        self.symbols.get_mut(sidx.0).next = if head.is_symbol() {
+            Some(head.symbol_idx())
+        } else {
+            None
+        };
 
         if needs_grow {
             self.grow_obarray(obarray);
@@ -732,10 +738,7 @@ impl Heap {
                 };
                 let prev_head = {
                     let oa = self.obarray_mut(obarray);
-                    std::mem::replace(
-                        &mut oa.buckets[bucket],
-                        LispObject::from_symbol_index(sidx),
-                    )
+                    std::mem::replace(&mut oa.buckets[bucket], LispObject::from_symbol_index(sidx))
                 };
                 self.symbols.get_mut(sidx.0).next = if prev_head.is_symbol() {
                     Some(prev_head.symbol_idx())
@@ -825,7 +828,10 @@ impl Heap {
         let string = if name.is_symbol() {
             self.symbol(name).name
         } else {
-            assert!(name.is_string(), "unintern: NAME must be a symbol or string");
+            assert!(
+                name.is_string(),
+                "unintern: NAME must be a symbol or string"
+            );
             name
         };
         let (bytes, nchars) = {
@@ -857,7 +863,11 @@ impl Heap {
         } else {
             let mut prev = head.symbol_idx();
             loop {
-                let next = self.symbols.get(prev.0).next.expect("chain must contain symbol");
+                let next = self
+                    .symbols
+                    .get(prev.0)
+                    .next
+                    .expect("chain must contain symbol");
                 if next == sidx {
                     self.symbols.get_mut(prev.0).next = self.symbols.get(sidx.0).next;
                     break;
@@ -901,7 +911,11 @@ impl Heap {
         let mut result = Vec::with_capacity(oa.size());
         for &head in &oa.buckets {
             let mut bucket = Vec::new();
-            let mut cur = if head.is_symbol() { Some(head.symbol_idx()) } else { None };
+            let mut cur = if head.is_symbol() {
+                Some(head.symbol_idx())
+            } else {
+                None
+            };
             while let Some(sidx) = cur {
                 bucket.push(LispObject::from_symbol_index(sidx));
                 cur = self.symbols.get(sidx.0).next;
@@ -968,8 +982,7 @@ impl Heap {
         // --- Mark. Roots per visit_static_gc_roots: every builtin
         // symbol (lispsym), the staticpro'd initial obarray, and our
         // explicit root stack (in place of the conservative stack scan).
-        let mut worklist: Vec<LispObject> =
-            Vec::with_capacity(self.roots.len() + extra.len() + 8);
+        let mut worklist: Vec<LispObject> = Vec::with_capacity(self.roots.len() + extra.len() + 8);
         for i in 0..N_BUILTIN_SYMBOLS {
             worklist.push(LispObject::from_symbol_index(SymbolIdx(i as u32)));
         }
