@@ -15,8 +15,11 @@ previously reached. Next: Phase 2 (evaluator: eval.c, data.c, fns.c).
   then the legacy brew keg, then `/nix/store/*-emacs-30.2`); only an
   exact `GNU Emacs 30.2` `--version` is accepted. On the dev Mac the
   brew keg is gone (brew `emacs` is 31.1 now) and the PATH `emacs` is a
-  broken 32.0.50 app build; the oracle is the nix-store 30.2 pinned as a
-  GC-rooted, gitignored `./.oracle` symlink.
+  nix symlink into the 32.0.50 `/Applications/Emacs.app`. That app works
+  when run directly, but through the symlink batch mode cannot locate
+  the bundle's resources, and it is the wrong version regardless. The
+  oracle is the nix-store 30.2 pinned as a GC-rooted, gitignored
+  `./.oracle` symlink.
 - **Re-verified 2026-11-21** with the oracle live (no SKIP lines):
   72 tests pass, incl. 106/106 corpus files byte-identical, obarray
   bucket layouts identical, ~200 edge forms identical. Between June and
