@@ -2,11 +2,21 @@
 
 ## Current status
 
-**Phase 1 (reader) — milestone reached**: all **106/106** files in
-`emacs/lisp/emacs-lisp/` round-trip through read→prin1 with output
-**byte-identical** to the GNU Emacs 30.2 oracle reading/printing the
-same files (`crates/reader/tests/golden_corpus.rs`). Phase 0 milestone
-previously reached. Next: Phase 2 (evaluator: eval.c, data.c, fns.c).
+**Phase 2 (evaluator) — in progress, core slice green (2026-11-21).**
+`crates/eval` evaluates Elisp: `eval_sub`, funcall/apply, interpreted
+closures, dynamic + lexical binding, the specpdl, catch/throw,
+condition-case, handler-bind, signals with C's handler search, all of
+eval.c's special forms, most of data.c, the list/plist/equality/mapping
+core of fns.c, and the alloc.c/print.c/lread.c primitives a REPL needs.
+The golden corpus (`tests/golden/*.el`, 5 files, ~560 forms incl. error
+cases) is **byte-identical** to the 30.2 oracle, also under GC stress
+(`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
+reached (Phase 1: 106/106 corpus files byte-identical).
+Next Phase 2 slices, in order: floatfns.c; bignums; hash tables
+(fns.c) + `#s(hash-table …)`; rest of fns.c (string ops, base64,
+secure-hash); `format`/`format-message` (editfns.c, needed by subr.el);
+then the stretch goal — `load` byte-run.el, backquote.el, subr.el and
+run the corpus with `defun`/`defmacro`/`lambda` available.
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
   gitignored).
@@ -223,7 +233,185 @@ doublings, interleaved uninterns):
 - Error-path *transcripts* are not byte-compared (Phase 2 conditions);
   error/no-error parity is tested where the oracle accepts/rejects.
 
-## Phase 2..7 — not started
+## Phase 2 — evaluator [crate: eval]
+
+### Architecture decisions (see `crates/eval/src/lib.rs` docs)
+
+- Non-local exits are `Result<LispObject, Unwind>` propagated with `?`.
+  The handler *search* still happens at signal time exactly like
+  `signal_or_quit` (handler-bind handlers run before unwinding, with
+  `SKIP_CONDITIONS` masking); the `Unwind` carries the index of the
+  handler-stack entry that catches it. Dynamic bindings / unwind forms
+  are undone frame by frame (`unbind_to`), innermost first, as
+  `unwind_to_catch` does. An error while unwinding supersedes the one in
+  flight (C: the newer longjmp wins).
+- GC safepoints are C's: `eval_sub`/`funcall` entry and
+  `garbage-collect`. Roots: specpdl (bindings, unwind forms, backtrace
+  frames holding evaluated args), handler stack, symbol cells, and an
+  explicit root stack for Rust temporaries (`let` temps, `prog1`,
+  `mapcar` accumulators, hook lists, sort keys, in-flight error
+  objects). `REMACS_GC_STRESS=1` collects at every safepoint with slot
+  reuse disabled so a missed root trips the arena liveness assertion.
+- Subrs: `Subr` descriptor object in lisp-core (name, arity) + fn
+  pointer table in the evaluator. Fixed-arity subrs receive nil-padded
+  args like `funcall_subr`; special forms receive the unevaluated list.
+- Built-in variables (`DEFVAR_LISP/INT/BOOL`) are `Redirect::Forwarded`
+  symbols whose value lives in the value cell; `set_internal` applies
+  the forwarding type rules (Int → `wrong-type-argument integerp`,
+  Bool → t/nil, `makunbound` demotes to a void plain variable).
+- `(lambda ...)` as a form, `defun`, `defmacro`, `when`, `error`,
+  `string=` etc. are Lisp (byte-run.el/subr.el) and are *not* defined
+  by the C core; corpus files use `#'(lambda …)`, `defalias` +
+  `(macro . FN)`, `(signal 'error '("…"))`. See tests/golden/README.md.
+
+### Ported from eval.c (each `/// C:`-tagged; golden-tested)
+
+- [x] `eval_sub` (lexical lookup via `internal-interpreter-environment`,
+      backtrace frame, `max-lisp-eval-depth` → `excessive-lisp-nesting`,
+      `CHECK_LIST` of args, arity check, UNEVALLED/MANY/fixed subr
+      calls, closures, `autoload` retry, macro expansion with
+      `lexical-binding` + `macroexp--dynvars` bound, lambda lists,
+      `invalid-function`/`void-function` cases)
+- [x] `Ffuncall`/`funcall_general`/`funcall_subr`/`funcall_lambda`
+      (`&optional`/`&rest` validation, lexical vs dynamic arg binding),
+      `apply_lambda`, `Fapply` (nil-padding optimization), `apply1`,
+      `call0..3`, `FUNCTIONP`
+- [x] `specbind` (alias following, trapped writes via `set_internal`),
+      `record_unwind_protect` (Lisp forms and Rust fns), `unbind_to`
+      (`quit-flag` save/restore, eval-depth restore), `do_one_unbind`
+- [x] Special forms: `or and if cond progn prog1 setq quote function
+      defvar defconst let let* while catch unwind-protect condition-case`
+- [x] `Ffunction` → interpreted closures (docstring/`:documentation`/
+      `interactive` slot rules), `make-interpreted-closure`
+- [x] `defvar-1`, `defconst-1`, `internal--define-uninitialized-variable`
+      (`lexbound_p` check), `internal-make-var-non-special`,
+      `default-toplevel-value`, `set-default-toplevel-value`,
+      `defvaralias` (cyclic check, constant/forwarded/let-bound errors,
+      value migration, watcher propagation), `special-variable-p`
+- [x] `internal_lisp_condition_case` (`:success`, handler validation
+      message via princ, lexical binding of VAR), `internal_catch`,
+      `Fthrow` (CATCHER_ALL conses tag/value), `no-catch`
+- [x] `Fsignal`/`signal_or_quit` (peculiar-error, memory-full data
+      form, `Fget` type check), `find_handler_clause`, `handler-bind-1`
+- [x] `Fmacroexpand` (environment aliases, autoload-do-load with
+      MACRO-ONLY), `Fautoload`, `Fautoload_do_load` (through `load`)
+- [x] `Feval`, `run-hooks`, `run-hook-with-args*`, `run-hook-wrapped`
+      (local `t` → global value), `functionp`, `func-arity` +
+      `lambda_arity`, `commandp`, `funcall-with-delayed-message`
+      (message timer not applicable in batch)
+- [x] `syms_of_eval` variables (`max-lisp-eval-depth` 1600, `quit-flag`,
+      `inhibit-quit`, `debug-*`, `debugger`, `internal-interpreter-
+      environment` uninterned, `internal-make-interpreted-closure-
+      function`, …)
+
+### Ported from data.c
+
+- [x] All type predicates (bool-vector/char-table/buffer/marker/thread
+      predicates return nil: those types are later phases); `type-of`,
+      `cl-type-of`
+- [x] `car cdr car-safe cdr-safe setcar setcdr`
+- [x] Symbol cells: `boundp fboundp makunbound fmakunbound
+      symbol-function symbol-plist symbol-name bare-symbol fset defalias
+      (function-history, defalias-fset-function hook) setplist
+      symbol-value set default-boundp default-value set-default
+      indirect-variable indirect-function`, `find_symbol_value` /
+      `set_internal` / `set_default_internal` with `VarAlias`,
+      `Forwarded`, `NoWrite` (keyword self-set allowed) and `Trapped`
+- [x] Variable watchers: `add-variable-watcher`, `remove-variable-
+      watcher`, `get-variable-watchers`, `notify_variable_watchers`
+- [x] `aref`/`aset` (strings incl. unibyte→multibyte promotion and
+      byte-length changes; records; closures), `interactive-form`,
+      `command-modes`, `subr-arity`, `subr-name`
+- [x] Arithmetic (fixnum + float): `+ - * / % mod 1+ 1- max min logand
+      logior logxor lognot logcount ash = < > <= >= /=` with
+      `arithcompare`'s float/int tie-breaking, `number-to-string`,
+      `string-to-number` (base 2..16), `byteorder`,
+      `most-positive-fixnum`/`most-negative-fixnum` constants
+- [x] character.c: `characterp`, `max-char`, `string`, `unibyte-string`
+
+### Ported from fns.c (core subset)
+
+- [x] `FOR_EACH_TAIL` (Brent cycle detection, `circular-list`), with
+      C's exact `CHECK_LIST_END` data (the dotted tail where C uses
+      the advanced variable)
+- [x] `length safe-length length< length> length= proper-list-p nth
+      nthcdr (cycle-aware) elt take ntake memq memql member assq assoc
+      (TESTFN) rassq rassoc delq delete nreverse reverse nconc append
+      concat vconcat copy-sequence copy-alist substring
+      substring-no-properties fillarray identity random`
+- [x] `get put plist-get plist-put plist-member` (PREDICATE forms,
+      `overriding-plist-environment`, `plistp` errors)
+- [x] `eql equal equal-including-properties` (`internal_equal` with
+      depth-10 cycle table, depth-200 error)
+- [x] `mapcar mapc mapcan mapconcat` (length-bounded list walk)
+- [x] `string-equal string-lessp string-bytes`
+- [x] `sort` — Emacs 30 keyword API (`:key :lessp :reverse :in-place`)
+      and the old `(sort SEQ PRED)` form; stable merge sort; `:reverse`
+      keeps equal elements in order like sort.c; `value<` subset
+- [x] `featurep provide require` (`require` via `load`)
+
+### Ported from alloc.c / print.c / lread.c (REPL needs)
+
+- [x] `cons list vector make-vector make-list make-string make-symbol
+      record make-record purecopy garbage-collect` (return value has C's
+      shape with our counts)
+- [x] `prin1 princ print terpri prin1-to-string error-message-string
+      external-debugging-output`, `print_error_message` (file-error /
+      end-of-file / user-error princ rule, "peculiar error"), streams:
+      t/nil/`external-debugging-output`/function
+- [x] `error()` via `doprnt` quote conversion (`` ` ``→‘, `'`→’ under
+      the curve style the batch oracle shows), `error_fmt` with
+      unconverted `%s` arguments
+- [x] `read` (strings only), `read-from-string`, `intern intern-soft
+      unintern mapatoms obarray-make obarrayp internal--obarray-buckets`
+- [x] `load` (minimal: `load-path` search, `.el` suffix, UTF-8 only,
+      `lexical-binding` cookie, `load-file-name`/`load-in-progress`
+      bindings, `file-missing`), `readevalloop` reading one form at a
+      time so earlier forms affect later reads
+- [x] Error hierarchy of `syms_of_data` (`PUT_ERROR` table) incl.
+      `file-error`/`file-missing`
+
+### Differential coverage
+
+- `crates/eval/tests/golden.rs`: every `tests/golden/*.el` through
+  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 5/5 files
+  identical (special-forms, functions, data, fns, printing).
+- GC stress (`REMACS_GC_STRESS=1`) over the same corpus: identical.
+
+### Deferred within Phase 2 (next slices)
+
+- floatfns.c (all 25 DEFUNs).
+- Bignums: fixnum overflow currently signals `overflow-error` where C
+  promotes (`make_int`, `arith_driver`, `ash`, `string-to-number`,
+  reader literals). `TODO(bignum slice)` marks each site.
+- Hash tables (fns.c `make-hash-table` … `define-hash-table-test`,
+  `sxhash-*`) and `#s(hash-table …)` read syntax; `internal_equal`'s
+  cycle table is a Rust map until then.
+- fns.c remainder: `string-to-multibyte` family, `compare-strings`,
+  `string-version-lessp`, `string-distance`, `string-search`,
+  `base64-*`, `secure-hash`/`md5`, `clear-string`, `locale-info`,
+  `yes-or-no-p`, `load-average`, `line-number-at-pos`, `object-intervals`.
+- eval.c: `backtrace-*`, `mapbacktrace`, `backtrace-eval`,
+  `backtrace--locals`, `debug-on-error`/debugger entry, the autoload
+  queue undo (`un_autoload`), `signal-hook-function`.
+- data.c: bool-vector operations (no bool-vector type yet),
+  `make-variable-buffer-local`/`make-local-variable`/`kill-local-
+  variable` (Phase 3 buffer-locals; `local-variable-p` family returns
+  nil), symbols-with-position (treated as absent).
+- `print`: OVERRIDES argument, `print-circle` (needs hash tables),
+  buffer/marker streams (Phase 3).
+- `read` from buffers/stdin, `.elc`, coding systems (Phase 7).
+
+### Known divergences from the full Emacs (not from the C core)
+
+- Printing a closure that captures variables shows C's untrimmed
+  environment (`((y . 1) t)`); the oracle shows `((y . 1))` because its
+  preloaded cconv.el sets `internal-make-interpreted-closure-function`.
+  Resolves itself once cconv.el loads (Phase 7).
+- `error-message-string` of messages containing `` ` ``/`'` prints
+  straight quotes; a full Emacs curves them via `substitute-command-keys`
+  (help.el). Our `print_error_message` calls it when it is fboundp.
+- `(garbage-collect)` numbers and `random` sequences differ by nature.
 
 ## Conventions log
 

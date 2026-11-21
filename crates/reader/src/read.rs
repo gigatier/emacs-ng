@@ -102,6 +102,19 @@ pub fn read_from_string(heap: &mut Heap, src: &str) -> RResult<(LispObject, usiz
     Ok((obj, r.pos))
 }
 
+/// Read the next form of SRC starting at byte offset START, skipping
+/// whitespace and comments. Returns the object and the offset just past
+/// it, or `None` at end of input. This is the per-form step of C's
+/// `readevalloop`, so an evaluator can read and evaluate forms one at a
+/// time (later forms may depend on earlier evaluation).
+pub fn read_next_form(heap: &mut Heap, src: &str, start: usize) -> RResult<Option<(LispObject, usize)>> {
+    let mut r = Reader::new(heap, &src[start..]);
+    match r.next_form()? {
+        None => Ok(None),
+        Some(obj) => Ok(Some((obj, start + r.pos))),
+    }
+}
+
 /// Read every form in SRC (the `readevalloop` skeleton without eval).
 pub fn read_all_forms(heap: &mut Heap, src: &str) -> RResult<Vec<LispObject>> {
     let mut forms = Vec::new();
@@ -556,8 +569,7 @@ impl<'h, 's> Reader<'h, 's> {
     /// handled since we are never inside `load` of an `.elc`.
     fn bytecode_from_list(&mut self, mut elems: Vec<LispObject>) -> RResult<LispObject> {
         let size = elems.len();
-        let valid = size >= CLOSURE_STACK_DEPTH
-            && size <= CLOSURE_INTERACTIVE + 1
+        let valid = (CLOSURE_STACK_DEPTH..=CLOSURE_INTERACTIVE + 1).contains(&size)
             && {
                 let arglist = elems[CLOSURE_ARGLIST];
                 arglist.is_fixnum() || arglist.is_cons() || arglist.is_nil()
@@ -1347,7 +1359,7 @@ pub(crate) fn number_token_length(bytes: &[u8]) -> Option<usize> {
 /// C: `string_to_number`, src/lread.c. Returns (object-or-None, length
 /// consumed); None mirrors C's nil for invalid syntax. Errors only for
 /// out-of-fixnum integers (C would make a bignum; Phase 2).
-pub(crate) fn string_to_number(
+pub fn string_to_number(
     heap: &mut Heap,
     string: &[u8],
     base: u32,

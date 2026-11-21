@@ -347,6 +347,16 @@ impl Heap {
         self.strings.get(string.string_idx().0)
     }
 
+    /// Replace a string's contents in place (C: `SSET`, `STRING_SET_MULTIBYTE`
+    /// and `resize_string_data` in `Faset`). Text property intervals are
+    /// kept; callers preserve the character count.
+    pub fn string_set_contents(&mut self, string: LispObject, data: Vec<u8>, nchars: usize, multibyte: bool) {
+        let s = self.strings.get_mut(string.string_idx().0);
+        s.data = data;
+        s.nchars = nchars;
+        s.multibyte = multibyte;
+    }
+
     /// C: `XBARE_SYMBOL`, src/lisp.h.
     pub fn symbol(&self, symbol: LispObject) -> &Symbol {
         self.symbols.get(symbol.symbol_idx().0)
@@ -863,6 +873,18 @@ impl Heap {
     // Garbage collection. C: garbage_collect / process_mark_stack /
     // sweep, src/alloc.c.
     // ----------------------------------------------------------------
+
+    /// GC stress aid: when enabled, collected slots are never reused, so
+    /// any access through a handle to a collected object hits the arena
+    /// liveness assertion (debug builds) instead of aliasing a new
+    /// object. Memory grows without bound; tests only.
+    pub fn set_debug_no_reuse(&mut self, no_reuse: bool) {
+        self.symbols.reuse_freed = !no_reuse;
+        self.conses.reuse_freed = !no_reuse;
+        self.strings.reuse_freed = !no_reuse;
+        self.vectors.reuse_freed = !no_reuse;
+        self.floats.reuse_freed = !no_reuse;
+    }
 
     /// C: `maybe_gc`, src/lisp.h — collect iff enough has been consed.
     /// This is the only place collection happens implicitly; call it at

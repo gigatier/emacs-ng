@@ -59,6 +59,10 @@ pub(crate) struct Arena<T> {
     /// Indices available for reuse. C: per-type `*_free_list` chains.
     free: Vec<u32>,
     live_count: usize,
+    /// Debug aid: when false, swept slots are never reused, so a stale
+    /// handle to a collected object trips the liveness assertion instead
+    /// of silently aliasing a new object (GC stress testing).
+    pub(crate) reuse_freed: bool,
 }
 
 impl<T: Default> Arena<T> {
@@ -69,6 +73,7 @@ impl<T: Default> Arena<T> {
             marks: BitSet::default(),
             free: Vec::new(),
             live_count: 0,
+            reuse_freed: true,
         }
     }
 
@@ -76,7 +81,7 @@ impl<T: Default> Arena<T> {
     /// Never triggers GC (see the crate-level invariant).
     pub(crate) fn alloc(&mut self, value: T) -> u32 {
         self.live_count += 1;
-        if let Some(idx) = self.free.pop() {
+        if self.reuse_freed && let Some(idx) = self.free.pop() {
             debug_assert!(!self.live.get(idx as usize));
             self.slots[idx as usize] = value;
             self.live.set(idx as usize);

@@ -1,0 +1,416 @@
+//! C: src/lread.c — the Lisp-visible reader entry points (`read`,
+//! `read-from-string`), obarray primitives (`intern`, `intern-soft`,
+//! `unintern`, `mapatoms`, `obarray-make`, `obarrayp`), and a minimal
+//! `load` (files only, UTF-8, `.el` suffix, `load-path` search, the
+//! `lexical-binding` cookie). Coding systems and `.elc` arrive with
+//! Phase 7.
+
+use lisp_core::*;
+use reader::ReadError;
+
+use crate::interp::{EvalResult, Interp, Unwind};
+
+impl Interp {
+    /// Turn a reader failure into the Lisp signal C would have raised.
+    pub fn read_error_to_unwind(&mut self, e: ReadError) -> Unwind {
+        match e {
+            ReadError::EndOfFile => self.xsignal0(Qend_of_file),
+            ReadError::InvalidSyntax(s) => {
+                let str = self.heap.make_string(&s);
+                self.xsignal1(Qinvalid_read_syntax, str)
+            }
+            ReadError::Error(s) => self.error(&s),
+        }
+    }
+
+    /// C: `Fread_from_string` — read one form from STRING starting at
+    /// char START (END is accepted but only nil / the string end is
+    /// supported for now). Returns `(OBJECT . FINAL-INDEX)`.
+    pub fn read_from_string(
+        &mut self,
+        string: LispObject,
+        start: LispObject,
+        end: LispObject,
+    ) -> EvalResult {
+        self.check_string(string)?;
+        let nchars = self.heap.string(string).nchars();
+        let (s, e) = self.validate_subarray(string, start, end, nchars)?;
+        let sb = self.string_char_to_byte(string, s);
+        let eb = self.string_char_to_byte(string, e);
+        let bytes = self.heap.string(string).bytes()[sb..eb].to_vec();
+        // The reader works on Rust strs; a unibyte string with raw bytes
+        // is read as its raw-byte characters like C.
+        let src = internal_to_string(&bytes);
+        let r = reader::read_from_string(&mut self.heap, &src);
+        match r {
+            Ok((obj, consumed_bytes)) => {
+                let consumed_chars =
+                    internal_prefix_chars(&src.as_bytes()[..consumed_bytes], &bytes);
+                let idx = LispObject::from_fixnum((s + consumed_chars) as i64);
+                Ok(self.heap.cons(obj, idx))
+            }
+            Err(e) => Err(self.read_error_to_unwind(e)),
+        }
+    }
+
+    /// C: `Fload` (minimal). Returns t when loaded, nil when NOERROR
+    /// and the file is missing.
+    pub fn load(
+        &mut self,
+        file: LispObject,
+        noerror: LispObject,
+        _nomessage: LispObject,
+        nosuffix: LispObject,
+        must_suffix: LispObject,
+    ) -> EvalResult {
+        self.check_string(file)?;
+        let name = String::from_utf8_lossy(self.heap.string(file).bytes()).into_owned();
+        let Some(path) = self.locate_load_file(&name, !nosuffix.is_nil(), !must_suffix.is_nil())
+        else {
+            if !noerror.is_nil() {
+                return Ok(Qnil);
+            }
+            let msg = self.heap.make_string("Cannot open load file");
+            let why = self.heap.make_string("No such file or directory");
+            let fm = self.heap.intern("file-missing");
+            let data = self.heap.list(&[msg, why, file]);
+            return Err(self.xsignal(fm, data));
+        };
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                let msg = self.heap.make_string("Cannot open load file");
+                let why = self.heap.make_string(&e.to_string());
+                let data = self.heap.list(&[msg, why, file]);
+                return Err(self.xsignal(Qfile_error, data));
+            }
+        };
+        let src = match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                return Err(self.error(&format!(
+                    "{}: file is not UTF-8 (coding systems arrive with Phase 7)",
+                    path.display()
+                )));
+            }
+        };
+        let lexical = lexical_binding_cookie(&src);
+        let path_str = self.heap.make_string(&path.to_string_lossy());
+
+        let count = self.specpdl_index();
+        self.specbind(Qload_file_name, path_str)?;
+        let ltfn = self.heap.intern("load-true-file-name");
+        self.specbind(ltfn, path_str)?;
+        self.specbind(Qload_in_progress, Qt)?;
+        self.specbind(Qlexical_binding, if lexical { Qt } else { Qnil })?;
+        let r = self.readevalloop(&src, lexical);
+        self.unwind_result(count, r)?;
+        Ok(Qt)
+    }
+
+    /// C: `readevalloop` — read and evaluate every form of SRC.
+    pub fn readevalloop(&mut self, src: &str, lexical: bool) -> EvalResult {
+        let count = self.specpdl_index();
+        let env = if lexical { self.heap.list(&[Qt]) } else { Qnil };
+        self.specbind(Qinternal_interpreter_environment, env)?;
+        let r = (|| -> EvalResult {
+            let mut pos = 0usize;
+            loop {
+                let next = reader::read_next_form(&mut self.heap, src, pos);
+                match next {
+                    Ok(None) => break,
+                    Ok(Some((form, new_pos))) => {
+                        pos = new_pos;
+                        self.eval_sub(form)?;
+                    }
+                    Err(e) => return Err(self.read_error_to_unwind(e)),
+                }
+            }
+            Ok(Qt)
+        })();
+        self.unwind_result(count, r)
+    }
+
+    /// Search `load-path` (then the name as given) for FILE with the
+    /// `.el` suffix (and the bare name unless MUST_SUFFIX).
+    fn locate_load_file(
+        &self,
+        name: &str,
+        nosuffix: bool,
+        must_suffix: bool,
+    ) -> Option<std::path::PathBuf> {
+        let mut suffixes: Vec<&str> = Vec::new();
+        if !nosuffix {
+            suffixes.push(".el");
+        }
+        if !must_suffix || nosuffix {
+            suffixes.push("");
+        }
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        let p = std::path::Path::new(name);
+        if p.is_absolute() {
+            dirs.push(std::path::PathBuf::new());
+        } else {
+            let lp = self.heap.intern_soft("load-path");
+            let mut tail = if lp.is_nil() {
+                Qnil
+            } else {
+                self.heap.symbol(lp).value
+            };
+            while tail.is_cons() {
+                let d = self.heap.car(tail);
+                if d.is_string() {
+                    dirs.push(std::path::PathBuf::from(
+                        String::from_utf8_lossy(self.heap.string(d).bytes()).into_owned(),
+                    ));
+                } else if d.is_nil() {
+                    dirs.push(std::path::PathBuf::from("."));
+                }
+                tail = self.heap.cdr(tail);
+            }
+            dirs.push(std::path::PathBuf::from("."));
+        }
+        for dir in dirs {
+            for suf in &suffixes {
+                let candidate = dir.join(format!("{name}{suf}"));
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Bytes in the internal multibyte encoding → a Rust `String` for the
+/// reader (raw-byte chars keep their overlong form, which the reader's
+/// `string_char_and_length` decodes back).
+fn internal_to_string(bytes: &[u8]) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => {
+            // Unibyte text with raw bytes: encode each byte >= 0x80 as a
+            // raw-byte character so the reader sees the same characters
+            // C's unibyte readcharfun would deliver.
+            let mut out = Vec::with_capacity(bytes.len() * 2);
+            for &b in bytes {
+                if b < 0x80 {
+                    out.push(b);
+                } else {
+                    lisp_core::character::char_string(
+                        lisp_core::character::byte8_to_char(b),
+                        &mut out,
+                    );
+                }
+            }
+            // The overlong forms are not valid UTF-8 for `String`; the
+            // reader takes `&str` only, so fall back to lossy decoding.
+            String::from_utf8_lossy(&out).into_owned()
+        }
+    }
+}
+
+/// Number of characters of ORIGINAL corresponding to a CONSUMED prefix
+/// of its reader text.
+fn internal_prefix_chars(consumed: &[u8], original: &[u8]) -> usize {
+    let _ = original;
+    lisp_core::character::multibyte_chars_in_text(consumed)
+}
+
+/// C: `lexical_binding_from_file` / `lisp_file_lexically_bound_p` — the
+/// `-*- lexical-binding: t -*-` cookie on the first line.
+fn lexical_binding_cookie(src: &str) -> bool {
+    let first = src.lines().next().unwrap_or("");
+    let Some(start) = first.find("-*-") else {
+        return false;
+    };
+    let rest = &first[start + 3..];
+    let Some(end) = rest.find("-*-") else {
+        return false;
+    };
+    let spec = &rest[..end];
+    for part in spec.split(';') {
+        let mut kv = part.splitn(2, ':');
+        let k = kv.next().unwrap_or("").trim();
+        let v = kv.next().unwrap_or("").trim();
+        if k == "lexical-binding" {
+            return v != "nil" && !v.is_empty();
+        }
+    }
+    false
+}
+
+fn f_read_from_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    it.read_from_string(a[0], a[1], a[2])
+}
+
+/// C: `Fread` — only string streams are supported in this slice.
+fn f_read(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let stream = a[0];
+    if stream.is_string() {
+        let r = it.read_from_string(stream, Qnil, Qnil)?;
+        return Ok(it.heap.car(r));
+    }
+    Err(it.error(
+        "`read' from a non-string stream is not available yet (buffers: Phase 3; stdin: Phase 7)",
+    ))
+}
+
+fn check_obarray(it: &mut Interp, obarray: LispObject) -> Result<LispObject, Unwind> {
+    if obarray.is_nil() {
+        let oa = it.var(Qobarray);
+        if it.heap.is_obarray(oa) {
+            return Ok(oa);
+        }
+        return Ok(it.heap.initial_obarray());
+    }
+    if it.heap.is_obarray(obarray) {
+        return Ok(obarray);
+    }
+    // C: check_obarray also accepts (and converts) legacy vectors; those
+    // are not supported here.
+    let p = it.heap.intern("obarrayp");
+    Err(it.wrong_type_argument(p, obarray))
+}
+
+fn f_intern(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let string = a[0];
+    let obarray = check_obarray(it, a[1])?;
+    it.check_string(string)?;
+    let (bytes, nchars, multibyte) = {
+        let s = it.heap.string(string);
+        (s.bytes().to_vec(), s.nchars(), s.is_multibyte())
+    };
+    Ok(it.heap.intern_bytes_in(obarray, &bytes, nchars, multibyte))
+}
+
+fn f_intern_soft(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let name = a[0];
+    let obarray = check_obarray(it, a[1])?;
+    let string = if name.is_symbol() {
+        it.heap.symbol(name).name
+    } else {
+        it.check_string(name)?;
+        name
+    };
+    let (bytes, nchars) = {
+        let s = it.heap.string(string);
+        (s.bytes().to_vec(), s.nchars())
+    };
+    match it.heap.oblookup_in(obarray, &bytes, nchars) {
+        ObLookup::Found { symbol, .. } => {
+            if name.is_symbol() && symbol != name {
+                Ok(Qnil)
+            } else {
+                Ok(symbol)
+            }
+        }
+        ObLookup::NotFound { .. } => Ok(Qnil),
+    }
+}
+
+fn f_unintern(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let name = a[0];
+    let obarray = check_obarray(it, a[1])?;
+    if !name.is_symbol() {
+        it.check_string(name)?;
+    }
+    Ok(if it.heap.unintern(name, obarray) {
+        Qt
+    } else {
+        Qnil
+    })
+}
+
+fn f_mapatoms(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let function = a[0];
+    let obarray = check_obarray(it, a[1])?;
+    let symbols = it.heap.obarray_symbols(obarray);
+    for s in symbols {
+        it.call1(function, s)?;
+    }
+    Ok(Qnil)
+}
+
+fn f_obarray_make(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let size = a[0];
+    let bits = if size.is_nil() {
+        OBARRAY_DEFAULT_BITS
+    } else {
+        let n = it.check_fixnat(size)?;
+        // C: elogb (n) + 1, capped at obarray_max_bits.
+        let mut bits = if n <= 1 {
+            1
+        } else {
+            64 - (n as u64).leading_zeros()
+        };
+        if bits > OBARRAY_MAX_BITS {
+            bits = OBARRAY_MAX_BITS;
+        }
+        bits
+    };
+    Ok(it.heap.make_obarray(bits))
+}
+
+fn f_obarrayp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    Ok(if it.heap.is_obarray(a[0]) { Qt } else { Qnil })
+}
+
+fn f_internal_obarray_buckets(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let obarray = check_obarray(it, a[0])?;
+    let buckets = it.heap.obarray_buckets(obarray);
+    let mut lists = Vec::with_capacity(buckets.len());
+    for b in buckets {
+        lists.push(it.heap.list(&b));
+    }
+    Ok(it.heap.list(&lists))
+}
+
+fn f_load(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    it.load(a[0], a[1], a[2], a[3], a[4])
+}
+
+/// C: `syms_of_lread` (ported subset).
+pub fn syms_of_lread(it: &mut Interp) {
+    let oa = it.heap.initial_obarray();
+    it.defvar_lisp(Qobarray, oa);
+    let v = it.heap.intern("load-path");
+    it.defvar_lisp(v, Qnil);
+    it.defvar_lisp(Qload_file_name, Qnil);
+    let v = it.heap.intern("load-true-file-name");
+    it.defvar_lisp(v, Qnil);
+    it.defvar_lisp(Qload_in_progress, Qnil);
+    it.defvar_lisp(Qload_history, Qnil);
+    it.defvar_lisp(Qcurrent_load_list, Qnil);
+    let v = it.heap.intern("standard-input");
+    it.defvar_lisp(v, Qt);
+    let v = it.heap.intern("values");
+    it.defvar_lisp(v, Qnil);
+    let v = it.heap.intern("load-suffixes");
+    let el = it.heap.make_string(".el");
+    let l = it.heap.list(&[el]);
+    it.defvar_lisp(v, l);
+    // file-missing (fileio.c) for `load`.
+    let fm = it.heap.intern("file-missing");
+    let fe_conds = it.plist_get(it.heap.symbol(Qfile_error).plist, Qerror_conditions);
+    let conds = it.heap.cons(fm, fe_conds);
+    let _ = it.fput(fm, Qerror_conditions, conds);
+    let msg = it.heap.make_string("File is missing");
+    let _ = it.fput(fm, Qerror_message, msg);
+
+    it.defsubr("read", 0, 1, f_read);
+    it.defsubr("read-from-string", 1, 3, f_read_from_string);
+    it.defsubr("intern", 1, 2, f_intern);
+    it.defsubr("intern-soft", 1, 2, f_intern_soft);
+    it.defsubr("unintern", 2, 2, f_unintern);
+    it.defsubr("mapatoms", 1, 2, f_mapatoms);
+    it.defsubr("obarray-make", 0, 1, f_obarray_make);
+    it.defsubr("obarrayp", 1, 1, f_obarrayp);
+    it.defsubr(
+        "internal--obarray-buckets",
+        1,
+        1,
+        f_internal_obarray_buckets,
+    );
+    it.defsubr("load", 1, 5, f_load);
+}

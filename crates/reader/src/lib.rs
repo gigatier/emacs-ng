@@ -16,4 +16,6 @@ mod read;
 
 pub use float::float_to_string;
 pub use print::{prin1_to_bytes, prin1_to_string, princ_to_bytes, PrintFlags};
-pub use read::{read_all_forms, read_from_string, ReadError, Reader};
+pub use read::{
+    read_all_forms, read_from_string, read_next_form, string_to_number, ReadError, Reader,
+};

@@ -16,9 +16,43 @@ strategy, per CLAUDE.md).
 - **Pinning with nix:** make `.oracle` a GC root so collection cannot
   remove the binary:
   `nix-store --add-root "$PWD/.oracle" -r /nix/store/<hash>-emacs-30.2`
-- **Format:** each case is `<name>.el` (input forms) plus `<name>.expected`
-  (verbatim stdout of `emacs -Q --batch -l <name>.el`). The harness runs
-  the same input through our implementation and diffs byte-for-byte.
-- Regenerate an expected file only deliberately, and only with the pinned
-  oracle version:
-  `./.oracle/bin/emacs -Q --batch -l name.el > name.expected`
+
+## Format (Phase 2 evaluator corpus)
+
+Each `*.el` here (except `driver.el`) is a sequence of top-level forms.
+There are no stored expected-output files: the oracle's output is
+produced at test time, so nothing can go stale.
+
+- The oracle runs `emacs -Q --batch -l driver.el FILE`: `driver.el`
+  reads FILE form by form and, for each form, evaluates it with
+  `(eval FORM t)` and prints the value with `prin1` on its own line, or
+  `(ERR . ERROR-OBJECT)` if it signaled (a `t` handler, so non-`error`
+  conditions are caught too).
+- We run `remacs-eval --golden FILE`, which implements the same protocol
+  natively (`crates/eval/src/bin/remacs_eval.rs`).
+- `crates/eval/tests/golden.rs` runs both for every file and requires
+  byte-identical stdout.
+
+Forms may print directly (`prin1`, `princ`, `print`, `terpri`); that
+output lands inline before the form's value line in both runs.
+
+Writing rules for corpus files:
+
+- Only primitives implemented in C may be assumed. `defun`, `defmacro`,
+  `when`, `lambda`-as-a-form, `error`, `user-error`, `dolist` and the
+  rest of `subr.el`/`byte-run.el` are Lisp and are **not** available
+  until the bootstrap files load; use `#'(lambda ...)`, `defalias` with
+  `(macro . FN)`, and `(signal 'error '("msg"))` instead.
+- Avoid outputs that depend on `substitute-command-keys` (error messages
+  with `` ` `` or `'` in them print with curly quotes in a full Emacs).
+- Avoid fixnum overflow until the bignum slice lands.
+- Give every global a file-specific prefix (`sf-`, `fn-`, `data-`, ...)
+  since all forms of a file share one interpreter.
+
+To run a single file by hand:
+
+```
+./.oracle/bin/emacs -Q --batch -l tests/golden/driver.el tests/golden/data.el > /tmp/oracle.txt
+cargo run -q -p eval --bin remacs-eval -- --golden tests/golden/data.el > /tmp/ours.txt
+diff /tmp/ours.txt /tmp/oracle.txt
+```
