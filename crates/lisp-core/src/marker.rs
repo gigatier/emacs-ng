@@ -1,6 +1,7 @@
 //! C: `struct Lisp_Marker`, src/lisp.h — a position in a buffer that
 //! follows insertions and deletions (src/marker.c).
 
+use crate::buffer::{BytePos, CharPos};
 use crate::heap::Heap;
 use crate::object::{LispObject, VectorIdx};
 use crate::vector::Vectorlike;
@@ -16,9 +17,9 @@ pub struct Marker {
     /// points nowhere (C: a null pointer).
     pub buffer: Option<LispObject>,
     /// C: `charpos` — the character position.
-    pub charpos: usize,
+    pub charpos: CharPos,
     /// C: `bytepos` — the byte position.
-    pub bytepos: usize,
+    pub bytepos: BytePos,
     /// C: `insertion_type` — does the marker advance over text inserted
     /// at its position?
     pub insertion_type: bool,
@@ -31,8 +32,8 @@ impl Default for Marker {
     fn default() -> Self {
         Marker {
             buffer: None,
-            charpos: 0,
-            bytepos: 0,
+            charpos: CharPos(0),
+            bytepos: BytePos(0),
             insertion_type: false,
             need_adjustment: false,
         }

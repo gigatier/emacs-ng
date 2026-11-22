@@ -1202,8 +1202,7 @@ impl Interp {
         if self.numberp(x) {
             Ok(x)
         } else if self.heap.is_marker(x) {
-            let p = self.marker_position(x)?;
-            Ok(LispObject::from_fixnum(p as i64))
+            Ok(self.marker_position(x)?.lisp())
         } else {
             Err(self.wrong_type_argument(Qnumber_or_marker_p, x))
         }
@@ -1211,7 +1210,7 @@ impl Interp {
 
     /// C: `marker_position`, src/marker.c — errors when the marker points
     /// nowhere.
-    pub fn marker_position(&mut self, marker: LispObject) -> Result<usize, Unwind> {
+    pub fn marker_position(&mut self, marker: LispObject) -> Result<CharPos, Unwind> {
         let m = *self.heap.marker(marker).expect("marker");
         if m.buffer.is_none() {
             return Err(self.error("Marker does not point anywhere"));
@@ -1220,7 +1219,7 @@ impl Interp {
     }
 
     /// C: `marker_byte_position`.
-    pub fn marker_byte_position(&mut self, marker: LispObject) -> Result<usize, Unwind> {
+    pub fn marker_byte_position(&mut self, marker: LispObject) -> Result<BytePos, Unwind> {
         let m = *self.heap.marker(marker).expect("marker");
         if m.buffer.is_none() {
             return Err(self.error("Marker does not point anywhere"));
@@ -1235,7 +1234,7 @@ impl Interp {
             return Ok(n);
         }
         if self.heap.is_marker(pos) {
-            return Ok(self.marker_position(pos)? as i64);
+            return Ok(self.marker_position(pos)?.0 as i64);
         }
         match self.heap.bignum(pos) {
             Some(b) => Ok(if b.is_negative() {
@@ -1252,8 +1251,7 @@ impl Interp {
         if self.integerp(x) {
             Ok(x)
         } else if self.heap.is_marker(x) {
-            let p = self.marker_position(x)?;
-            Ok(LispObject::from_fixnum(p as i64))
+            Ok(self.marker_position(x)?.lisp())
         } else {
             Err(self.wrong_type_argument(Qinteger_or_marker_p, x))
         }

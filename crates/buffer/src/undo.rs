@@ -19,7 +19,7 @@ fn prepare_record(it: &mut Interp) {
 
 /// C: `record_point` — record point, if necessary, as it was at the
 /// beginning of this command.
-fn record_point(it: &mut Interp, beg: usize) {
+fn record_point(it: &mut Interp, beg: CharPos) {
     // Don't record position of pt when undo_inhibit_record_point holds.
     if !it.var(Qundo_inhibit_record_point).is_nil() {
         return;
@@ -40,7 +40,7 @@ fn record_point(it: &mut Interp, beg: usize) {
     // point that we have will be for that buffer, not this.
     let pblc = it.global(g().point_before_last_command_or_undo);
     let bblc = it.global(g().buffer_before_last_command_or_undo);
-    if at_boundary && pblc.as_fixnum() != Some(beg as i64) && bblc == it.current_buffer {
+    if at_boundary && pblc.as_fixnum() != Some(beg.0 as i64) && bblc == it.current_buffer {
         let list = cur(it).bvar(BufferSlot::UndoList);
         let new = it.heap.cons(pblc, list);
         cur_mut(it).set_bvar(BufferSlot::UndoList, new);
@@ -48,7 +48,7 @@ fn record_point(it: &mut Interp, beg: usize) {
 }
 
 /// C: `record_insert` — record an insertion of LENGTH characters at BEG.
-pub fn record_insert(it: &mut Interp, beg: usize, length: usize) {
+pub fn record_insert(it: &mut Interp, beg: CharPos, length: usize) {
     if cur(it).bvar(BufferSlot::UndoList) == Qt {
         return;
     }
@@ -61,20 +61,20 @@ pub fn record_insert(it: &mut Interp, beg: usize, length: usize) {
         let elt = it.heap.car(undo_list);
         if elt.is_cons() {
             let (ecar, ecdr) = (it.heap.car(elt), it.heap.cdr(elt));
-            if ecar.is_fixnum() && ecdr.as_fixnum() == Some(beg as i64) {
-                it.heap.set_cdr(elt, fix(beg + length));
+            if ecar.is_fixnum() && ecdr.as_fixnum() == Some(beg.0 as i64) {
+                it.heap.set_cdr(elt, (beg + length).lisp());
                 return;
             }
         }
     }
-    let entry = it.heap.cons(fix(beg), fix(beg + length));
+    let entry = it.heap.cons(beg.lisp(), (beg + length).lisp());
     let new = it.heap.cons(entry, undo_list);
     cur_mut(it).set_bvar(BufferSlot::UndoList, new);
 }
 
 /// C: `record_marker_adjustments` — record the adjustments of the
 /// markers in [FROM, TO] that a deletion will make.
-fn record_marker_adjustments(it: &mut Interp, from: usize, to: usize) {
+fn record_marker_adjustments(it: &mut Interp, from: CharPos, to: CharPos) {
     prepare_record(it);
     // C iterates the chain from its head (the newest marker); the loop
     // only conses onto the undo list, never touches the chain.
@@ -93,7 +93,7 @@ fn record_marker_adjustments(it: &mut Interp, from: usize, to: usize) {
             // insertion_type t markers will automatically move forward
             // upon re-inserting the deleted text, so we have to arrange
             // for them to move backward to the correct position.
-            let adjustment = (if m.insertion_type { to } else { from }) as i64 - charpos as i64;
+            let adjustment = (if m.insertion_type { to } else { from }).delta(charpos);
             if adjustment != 0 {
                 let entry = it.heap.cons(marker, LispObject::from_fixnum(adjustment));
                 let list = cur(it).bvar(BufferSlot::UndoList);
@@ -106,7 +106,7 @@ fn record_marker_adjustments(it: &mut Interp, from: usize, to: usize) {
 
 /// C: `record_delete` — record the deletion of STRING (which was at BEG);
 /// RECORD_MARKERS: also the marker adjustments.
-pub fn record_delete(it: &mut Interp, beg: usize, string: LispObject, record_markers: bool) {
+pub fn record_delete(it: &mut Interp, beg: CharPos, string: LispObject, record_markers: bool) {
     if cur(it).bvar(BufferSlot::UndoList) == Qt {
         return;
     }
@@ -114,9 +114,9 @@ pub fn record_delete(it: &mut Interp, beg: usize, string: LispObject, record_mar
     record_point(it, beg);
     let nchars = it.heap.string(string).nchars();
     let sbeg = if cur(it).pt == beg + nchars {
-        LispObject::from_fixnum(-(beg as i64))
+        LispObject::from_fixnum(-(beg.0 as i64))
     } else {
-        fix(beg)
+        beg.lisp()
     };
     // primitive-undo assumes marker adjustments are recorded immediately
     // before the deletion is recorded. See bug 16818 discussion.
@@ -130,7 +130,7 @@ pub fn record_delete(it: &mut Interp, beg: usize, string: LispObject, record_mar
 }
 
 /// C: `record_change` — a replacement of LENGTH characters at BEG.
-pub fn record_change(it: &mut Interp, beg: usize, length: usize) {
+pub fn record_change(it: &mut Interp, beg: CharPos, length: usize) {
     let s = crate::editfns::make_buffer_string(it, beg, beg + length, true);
     record_delete(it, beg, s, false);
     record_insert(it, beg, length);
@@ -185,7 +185,7 @@ eval::defsubr! {
         }
         it.set(Qundo_auto__last_boundary_cause, Qexplicit)?;
         let pt = cur(it).pt;
-        it.set_global(g().point_before_last_command_or_undo, fix(pt));
+        it.set_global(g().point_before_last_command_or_undo, pt.lisp());
         let b = it.current_buffer;
         it.set_global(g().buffer_before_last_command_or_undo, b);
         Ok(Qnil)

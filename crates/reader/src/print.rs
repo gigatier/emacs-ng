@@ -316,7 +316,7 @@ impl<'h> Printer<'h> {
                                 m.insertion_type,
                                 m.buffer.map(|buf| {
                                     (
-                                        m.charpos,
+                                        m.charpos.0,
                                         self.heap
                                             .buffer(buf)
                                             .map(|b| b.bvar(lisp_core::BufferSlot::Name))

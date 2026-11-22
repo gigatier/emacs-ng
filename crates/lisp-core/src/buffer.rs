@@ -14,10 +14,80 @@ use crate::object::{LispObject, VectorIdx};
 use crate::symbol::Qnil;
 use crate::vector::Vectorlike;
 
+/// A character position in a buffer (C: a `ptrdiff_t` charpos), 1-based.
+/// Distinct from [`BytePos`] so the two cannot be mixed up: `pos + n` and
+/// `pos - n` move by a count, `to - from` is the count between two
+/// positions, [`CharPos::delta`] is the signed difference.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub struct CharPos(pub usize);
+
+/// A byte position in a buffer's text (C: a `ptrdiff_t` bytepos), 1-based.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug, Default)]
+pub struct BytePos(pub usize);
+
+macro_rules! position_newtype {
+    ($t:ident, $doc:literal) => {
+        impl $t {
+            #[doc = $doc]
+            pub const BEG: $t = $t(1);
+
+            /// The position as a Lisp fixnum (C: `make_fixnum (pos)`).
+            pub fn lisp(self) -> LispObject {
+                LispObject::from_fixnum(self.0 as i64)
+            }
+
+            /// C: `pos + delta` with a signed `ptrdiff_t` delta.
+            pub fn offset(self, delta: i64) -> $t {
+                let v = self.0 as i64 + delta;
+                debug_assert!(v >= 0, "position underflow");
+                $t(v as usize)
+            }
+
+            /// C: `self - other` as a signed `ptrdiff_t`.
+            pub fn delta(self, other: $t) -> i64 {
+                self.0 as i64 - other.0 as i64
+            }
+        }
+        impl std::ops::Add<usize> for $t {
+            type Output = $t;
+            fn add(self, n: usize) -> $t {
+                $t(self.0 + n)
+            }
+        }
+        impl std::ops::Sub<usize> for $t {
+            type Output = $t;
+            fn sub(self, n: usize) -> $t {
+                $t(self.0 - n)
+            }
+        }
+        impl std::ops::AddAssign<usize> for $t {
+            fn add_assign(&mut self, n: usize) {
+                self.0 += n;
+            }
+        }
+        impl std::ops::SubAssign<usize> for $t {
+            fn sub_assign(&mut self, n: usize) {
+                self.0 -= n;
+            }
+        }
+        /// `to - from`: the number of units between two positions.
+        impl std::ops::Sub for $t {
+            type Output = usize;
+            fn sub(self, other: $t) -> usize {
+                debug_assert!(self >= other, "negative position difference");
+                self.0 - other.0
+            }
+        }
+    };
+}
+position_newtype!(CharPos, "C: `BEG` — the first character position.");
+position_newtype!(BytePos, "C: `BEG_BYTE` — the first byte position.");
+
 /// C: `BEG` — the first character position.
-pub const BEG: usize = 1;
+pub const BEG: CharPos = CharPos::BEG;
 /// C: `BEG_BYTE`.
-pub const BEG_BYTE: usize = 1;
+pub const BEG_BYTE: BytePos = BytePos::BEG;
+
 /// C: `GAP_BYTES_DFL`, src/buffer.h — the gap grows by this much extra.
 pub const GAP_BYTES_DFL: usize = 2000;
 /// C: `GAP_BYTES_MIN`.
@@ -56,13 +126,13 @@ pub struct BufferText {
     /// are unspecified.
     data: Vec<u8>,
     /// C: `gpt` — char position of the gap.
-    pub gpt: usize,
+    pub gpt: CharPos,
     /// C: `z` — char position of the end of the text.
-    pub z: usize,
+    pub z: CharPos,
     /// C: `gpt_byte`.
-    pub gpt_byte: usize,
+    pub gpt_byte: BytePos,
     /// C: `z_byte`.
-    pub z_byte: usize,
+    pub z_byte: BytePos,
     /// C: `gap_size` — size of the gap in bytes.
     pub gap_size: usize,
     /// C: `modiff` — counts buffer-modification events.
@@ -129,9 +199,9 @@ impl BufferText {
 
     /// C: `BUF_BYTE_ADDRESS` — the index of byte position BYTEPOS.
     #[inline]
-    fn index_of(&self, bytepos: usize) -> usize {
+    fn index_of(&self, bytepos: BytePos) -> usize {
         debug_assert!(BEG_BYTE <= bytepos && bytepos <= self.z_byte);
-        bytepos - BEG_BYTE
+        (bytepos - BEG_BYTE)
             + if bytepos >= self.gpt_byte {
                 self.gap_size
             } else {
@@ -142,7 +212,7 @@ impl BufferText {
     /// C: `BUF_FETCH_BYTE`. C keeps a `'\0'` anchor byte just past the
     /// text (and after the gap), so reading at `Z_BYTE` yields 0; the same
     /// here without storing it.
-    pub fn fetch_byte(&self, bytepos: usize) -> u8 {
+    pub fn fetch_byte(&self, bytepos: BytePos) -> u8 {
         if bytepos >= self.z_byte {
             return 0;
         }
@@ -150,14 +220,14 @@ impl BufferText {
     }
 
     /// Store a byte in place (C: `*BYTE_POS_ADDR (pos) = c`).
-    pub fn set_byte(&mut self, bytepos: usize, byte: u8) {
+    pub fn set_byte(&mut self, bytepos: BytePos, byte: u8) {
         let i = self.index_of(bytepos);
         self.data[i] = byte;
     }
 
     /// The bytes from BYTEPOS up to the gap or the end, whichever comes
     /// first (C: the span `BYTE_POS_ADDR (pos) .. BUFFER_CEILING_OF`).
-    pub fn bytes_from(&self, bytepos: usize) -> &[u8] {
+    pub fn bytes_from(&self, bytepos: BytePos) -> &[u8] {
         let i = self.index_of(bytepos);
         let end = if bytepos < self.gpt_byte {
             self.gpt_byte - BEG_BYTE
@@ -169,14 +239,14 @@ impl BufferText {
 
     /// The bytes of the range [FROM_BYTE, TO_BYTE), copied out across the
     /// gap (C: the two-region copy in `make_buffer_string_both`).
-    pub fn copy_bytes(&self, from_byte: usize, to_byte: usize) -> Vec<u8> {
+    pub fn copy_bytes(&self, from_byte: BytePos, to_byte: BytePos) -> Vec<u8> {
         debug_assert!(from_byte <= to_byte && to_byte <= self.z_byte);
         let mut out = Vec::with_capacity(to_byte - from_byte);
         if from_byte < self.gpt_byte && self.gpt_byte < to_byte {
             out.extend_from_slice(&self.data[from_byte - BEG_BYTE..self.gpt_byte - BEG_BYTE]);
             out.extend_from_slice(
-                &self.data
-                    [self.gpt_byte - BEG_BYTE + self.gap_size..to_byte - BEG_BYTE + self.gap_size],
+                &self.data[(self.gpt_byte - BEG_BYTE) + self.gap_size
+                    ..(to_byte - BEG_BYTE) + self.gap_size],
             );
         } else {
             let i = self.index_of(from_byte);
@@ -188,7 +258,7 @@ impl BufferText {
     /// C: `BUF_FETCH_MULTIBYTE_CHAR` — the character whose first byte is
     /// at BYTEPOS. (The gap sits at a character boundary whenever the
     /// text is at rest, so a character never straddles it.)
-    pub fn fetch_multibyte_char(&self, bytepos: usize) -> u32 {
+    pub fn fetch_multibyte_char(&self, bytepos: BytePos) -> u32 {
         let s = self.bytes_from(bytepos);
         if s.is_empty() {
             // Only reachable for a byte position at the gap's end with
@@ -199,13 +269,13 @@ impl BufferText {
     }
 
     /// C: `buf_next_char_len`.
-    pub fn next_char_len(&self, bytepos: usize) -> usize {
+    pub fn next_char_len(&self, bytepos: BytePos) -> usize {
         bytes_by_char_head(self.fetch_byte(bytepos))
     }
 
     /// C: `buf_prev_char_len` / `raw_prev_char_len` — the byte length of
     /// the character ending just before BYTEPOS.
-    pub fn prev_char_len(&self, bytepos: usize) -> usize {
+    pub fn prev_char_len(&self, bytepos: BytePos) -> usize {
         let mut len = 1;
         let mut p = bytepos - 1;
         // C: back up over continuation bytes, at most MAX_MULTIBYTE_LENGTH.
@@ -221,10 +291,10 @@ impl BufferText {
 
     /// C: `gap_left` — move the gap down to BYTEPOS (< GPT_BYTE) by
     /// copying the intervening text up.
-    pub fn gap_left(&mut self, charpos: usize, bytepos: usize) {
+    pub fn gap_left(&mut self, charpos: CharPos, bytepos: BytePos) {
         debug_assert!(bytepos <= self.gpt_byte);
         let lo = bytepos - BEG_BYTE;
-        let hi = self.gpt_byte - BEG_BYTE + self.gap_size;
+        let hi = (self.gpt_byte - BEG_BYTE) + self.gap_size;
         // [text to move][gap]  →  [gap][text to move]
         self.data[lo..hi].rotate_right(self.gap_size);
         self.gpt_byte = bytepos;
@@ -233,10 +303,10 @@ impl BufferText {
 
     /// C: `gap_right` — move the gap up to BYTEPOS (> GPT_BYTE) by
     /// copying the intervening text down.
-    pub fn gap_right(&mut self, charpos: usize, bytepos: usize) {
+    pub fn gap_right(&mut self, charpos: CharPos, bytepos: BytePos) {
         debug_assert!(bytepos >= self.gpt_byte);
         let lo = self.gpt_byte - BEG_BYTE;
-        let hi = bytepos - BEG_BYTE + self.gap_size;
+        let hi = (bytepos - BEG_BYTE) + self.gap_size;
         // [gap][text to move]  →  [text to move][gap]
         self.data[lo..hi].rotate_left(self.gap_size);
         self.gpt = charpos;
@@ -244,7 +314,7 @@ impl BufferText {
     }
 
     /// C: `move_gap_both`.
-    pub fn move_gap_both(&mut self, charpos: usize, bytepos: usize) {
+    pub fn move_gap_both(&mut self, charpos: CharPos, bytepos: BytePos) {
         if bytepos < self.gpt_byte {
             self.gap_left(charpos, bytepos);
         } else {
@@ -259,7 +329,7 @@ impl BufferText {
     /// `buffer_overflow`.
     pub fn make_gap(&mut self, nbytes_added: usize) -> Result<(), BufferOverflow> {
         let nbytes_added = nbytes_added.max((self.z - BEG) / 64);
-        let current_size = self.z_byte - BEG_BYTE + self.gap_size;
+        let current_size = (self.z_byte - BEG_BYTE) + self.gap_size;
         if BUF_BYTES_MAX - current_size < nbytes_added {
             return Err(BufferOverflow);
         }
@@ -268,7 +338,7 @@ impl BufferText {
         let nbytes_added = (nbytes_added + GAP_BYTES_DFL).min(BUF_BYTES_MAX - current_size);
         // C grows the block and joins the new space to the existing gap
         // with gap_left; the result is one gap at the same position.
-        let gap_end = self.gpt_byte - BEG_BYTE + self.gap_size;
+        let gap_end = (self.gpt_byte - BEG_BYTE) + self.gap_size;
         self.data
             .splice(gap_end..gap_end, std::iter::repeat_n(0u8, nbytes_added));
         self.gap_size += nbytes_added;
@@ -294,9 +364,9 @@ impl BufferText {
     /// deleted bytes simply become gap).
     pub fn delete_around_gap(
         &mut self,
-        from: usize,
-        from_byte: usize,
-        to_byte: usize,
+        from: CharPos,
+        from_byte: BytePos,
+        to_byte: BytePos,
         nchars_del: usize,
     ) {
         debug_assert!(from_byte <= self.gpt_byte && self.gpt_byte <= to_byte);
@@ -595,14 +665,14 @@ pub struct Buffer {
     /// are a later slice: `text` always points at `own_text` here).
     pub text: BufferText,
     /// C: `pt` / `pt_byte` — point.
-    pub pt: usize,
-    pub pt_byte: usize,
+    pub pt: CharPos,
+    pub pt_byte: BytePos,
     /// C: `begv` / `begv_byte` — the beginning of the accessible region.
-    pub begv: usize,
-    pub begv_byte: usize,
+    pub begv: CharPos,
+    pub begv_byte: BytePos,
     /// C: `zv` / `zv_byte` — the end of the accessible region.
-    pub zv: usize,
-    pub zv_byte: usize,
+    pub zv: CharPos,
+    pub zv_byte: BytePos,
     /// C: the `BVAR` fields, indexed by [`BufferSlot`].
     pub slots: Vec<LispObject>,
     /// C: `local_flags` — which per-buffer variables have a local value
@@ -695,7 +765,7 @@ impl Buffer {
 
     /// C: `BUF_FETCH_CHAR` — the character at byte position BYTEPOS in
     /// this buffer's encoding.
-    pub fn fetch_char(&self, bytepos: usize) -> u32 {
+    pub fn fetch_char(&self, bytepos: BytePos) -> u32 {
         if self.multibyte() {
             self.text.fetch_multibyte_char(bytepos)
         } else {
@@ -709,13 +779,13 @@ impl Buffer {
     /// the scan up, except that a planted cache marker can later appear
     /// in `buffer-undo-list` marker adjustments — a documented
     /// divergence.)
-    pub fn charpos_to_bytepos(&self, charpos: usize) -> usize {
+    pub fn charpos_to_bytepos(&self, charpos: CharPos) -> BytePos {
         let t = &self.text;
         debug_assert!(BEG <= charpos && charpos <= t.z);
         // If this buffer has as many characters as bytes, each character
         // must be one byte.
-        if t.z == t.z_byte {
-            return charpos;
+        if t.z.0 == t.z_byte.0 {
+            return BytePos(charpos.0);
         }
         let mut best_above = t.z;
         let mut best_above_byte = t.z_byte;
@@ -764,11 +834,11 @@ impl Buffer {
 
     /// C: `buf_bytepos_to_charpos`, src/marker.c. BYTEPOS must be at a
     /// character boundary.
-    pub fn bytepos_to_charpos(&self, bytepos: usize) -> usize {
+    pub fn bytepos_to_charpos(&self, bytepos: BytePos) -> CharPos {
         let t = &self.text;
         debug_assert!(BEG_BYTE <= bytepos && bytepos <= t.z_byte);
-        if t.z == t.z_byte {
-            return bytepos;
+        if t.z.0 == t.z_byte.0 {
+            return CharPos(bytepos.0);
         }
         let mut best_above = t.z;
         let mut best_above_byte = t.z_byte;
@@ -894,37 +964,37 @@ mod tests {
         let t = text_with(b"abc");
         assert_eq!(
             (t.gpt, t.gpt_byte, t.z, t.z_byte, t.gap_size),
-            (4, 4, 4, 4, 17)
+            (CharPos(4), BytePos(4), CharPos(4), BytePos(4), 17)
         );
-        assert_eq!(t.copy_bytes(1, 4), b"abc");
-        assert_eq!(t.fetch_byte(2), b'b');
+        assert_eq!(t.copy_bytes(BytePos(1), BytePos(4)), b"abc");
+        assert_eq!(t.fetch_byte(BytePos(2)), b'b');
     }
 
     #[test]
     fn gap_growth_matches_c() {
         // 30 bytes into a 20-byte gap: make_gap (10) adds 10 + 2000.
         let t = text_with(&[b'a'; 30]);
-        assert_eq!((t.gpt, t.gap_size), (31, 2000));
+        assert_eq!((t.gpt, t.gap_size), (CharPos(31), 2000));
         let mut t = text_with(&[b'a'; 5000]);
-        assert_eq!((t.gpt, t.gap_size), (5001, 2000));
-        t.gap_left(1, 1);
-        t.delete_around_gap(1, 1, 5001, 5000);
-        assert_eq!((t.gpt, t.gap_size, t.z), (1, 7000, 1));
+        assert_eq!((t.gpt, t.gap_size), (CharPos(5001), 2000));
+        t.gap_left(CharPos(1), BytePos(1));
+        t.delete_around_gap(CharPos(1), BytePos(1), BytePos(5001), 5000);
+        assert_eq!((t.gpt, t.gap_size, t.z), (CharPos(1), 7000, CharPos(1)));
     }
 
     #[test]
     fn gap_moves_preserve_text() {
         let mut t = text_with(b"hello world");
-        t.gap_left(6, 6);
-        assert_eq!(t.copy_bytes(1, 12), b"hello world");
-        assert_eq!(t.fetch_byte(6), b' ');
+        t.gap_left(CharPos(6), BytePos(6));
+        assert_eq!(t.copy_bytes(BytePos(1), BytePos(12)), b"hello world");
+        assert_eq!(t.fetch_byte(BytePos(6)), b' ');
         t.insert_at_gap(b"XY", 2);
-        assert_eq!(t.copy_bytes(1, 14), b"helloXY world");
-        t.gap_right(10, 10);
-        assert_eq!(t.copy_bytes(1, 14), b"helloXY world");
-        t.gap_left(3, 3);
-        t.delete_around_gap(3, 3, 9, 6);
-        assert_eq!(t.copy_bytes(1, 8), b"heworld");
+        assert_eq!(t.copy_bytes(BytePos(1), BytePos(14)), b"helloXY world");
+        t.gap_right(CharPos(10), BytePos(10));
+        assert_eq!(t.copy_bytes(BytePos(1), BytePos(14)), b"helloXY world");
+        t.gap_left(CharPos(3), BytePos(3));
+        t.delete_around_gap(CharPos(3), BytePos(3), BytePos(9), 6);
+        assert_eq!(t.copy_bytes(BytePos(1), BytePos(8)), b"heworld");
     }
 
     #[test]
@@ -935,19 +1005,19 @@ mod tests {
         b.set_bvar(BufferSlot::EnableMultibyteCharacters, crate::symbol::Qt);
         let bytes = "héllo".as_bytes();
         b.text.insert_at_gap(bytes, 5);
-        b.zv = 6;
-        b.zv_byte = 7;
-        b.pt = 6;
-        b.pt_byte = 7;
-        assert_eq!(b.charpos_to_bytepos(1), 1);
-        assert_eq!(b.charpos_to_bytepos(2), 2);
-        assert_eq!(b.charpos_to_bytepos(3), 4);
-        assert_eq!(b.charpos_to_bytepos(6), 7);
-        assert_eq!(b.bytepos_to_charpos(4), 3);
-        assert_eq!(b.bytepos_to_charpos(7), 6);
-        assert_eq!(b.fetch_char(2), 0xE9);
-        assert_eq!(b.text.prev_char_len(4), 2);
-        assert_eq!(b.text.next_char_len(2), 2);
+        b.zv = CharPos(6);
+        b.zv_byte = BytePos(7);
+        b.pt = CharPos(6);
+        b.pt_byte = BytePos(7);
+        assert_eq!(b.charpos_to_bytepos(CharPos(1)), BytePos(1));
+        assert_eq!(b.charpos_to_bytepos(CharPos(2)), BytePos(2));
+        assert_eq!(b.charpos_to_bytepos(CharPos(3)), BytePos(4));
+        assert_eq!(b.charpos_to_bytepos(CharPos(6)), BytePos(7));
+        assert_eq!(b.bytepos_to_charpos(BytePos(4)), CharPos(3));
+        assert_eq!(b.bytepos_to_charpos(BytePos(7)), CharPos(6));
+        assert_eq!(b.fetch_char(BytePos(2)), 0xE9);
+        assert_eq!(b.text.prev_char_len(BytePos(4)), 2);
+        assert_eq!(b.text.next_char_len(BytePos(2)), 2);
     }
 
     #[test]
@@ -963,5 +1033,17 @@ mod tests {
         assert_eq!(m, 7);
         modiff_incr(&mut m, 2499);
         assert_eq!(m, 19);
+    }
+
+    #[test]
+    fn position_arithmetic() {
+        let p = CharPos(5);
+        assert_eq!(p + 2, CharPos(7));
+        assert_eq!(p - 2, CharPos(3));
+        assert_eq!(CharPos(9) - p, 4);
+        assert_eq!(p.delta(CharPos(9)), -4);
+        assert_eq!(p.offset(-4), CharPos(1));
+        assert_eq!(BytePos::BEG, BEG_BYTE);
+        assert_eq!(CharPos(3).lisp(), LispObject::from_fixnum(3));
     }
 }

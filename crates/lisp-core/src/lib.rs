@@ -38,8 +38,8 @@ mod vector;
 
 pub use boolvector::{BOOL_VECTOR_BITS_PER_CHAR, BoolVector, BoolVectorOp, bool_vector_bytes};
 pub use buffer::{
-    BEG, BEG_BYTE, BUF_BYTES_MAX, Buffer, BufferOverflow, BufferSlot, BufferText, GAP_BYTES_DFL,
-    GAP_BYTES_MIN, LAST_PER_BUFFER_IDX, MAX_PER_BUFFER_VARS, N_BUFFER_SLOTS,
+    BEG, BEG_BYTE, BUF_BYTES_MAX, Buffer, BufferOverflow, BufferSlot, BufferText, BytePos, CharPos,
+    GAP_BYTES_DFL, GAP_BYTES_MIN, LAST_PER_BUFFER_IDX, MAX_PER_BUFFER_VARS, N_BUFFER_SLOTS,
     NONEXISTENT_MODTIME_NSECS, UNKNOWN_MODTIME_NSECS, modiff_incr,
 };
 pub use cons::Cons;

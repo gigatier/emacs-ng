@@ -862,7 +862,7 @@ eval::defsubr! {
 }
 
 /// C: `advance_to_char_boundary`, src/buffer.c.
-fn advance_to_char_boundary(b: &Buffer, byte_pos: usize) -> usize {
+fn advance_to_char_boundary(b: &Buffer, byte_pos: BytePos) -> BytePos {
     if byte_pos == BEG_BYTE {
         // Beginning of buffer is always a character boundary.
         return BEG_BYTE;
@@ -890,7 +890,7 @@ fn advance_to_char_boundary(b: &Buffer, byte_pos: usize) -> usize {
 
 /// C: `chars_in_text` over the bytes [FROM_BYTE, TO_BYTE) of the current
 /// buffer's text when it is (being made) multibyte.
-fn chars_in_range(b: &Buffer, from_byte: usize, to_byte: usize) -> usize {
+fn chars_in_range(b: &Buffer, from_byte: BytePos, to_byte: BytePos) -> usize {
     character::multibyte_chars_in_text(&b.text.copy_bytes(from_byte, to_byte))
 }
 
@@ -922,23 +922,25 @@ eval::defsubr! {
             {
                 let b = cur_mut(it);
                 b.set_bvar(BufferSlot::EnableMultibyteCharacters, Qnil);
-                b.text.z = b.text.z_byte;
-                b.begv = b.begv_byte;
-                b.zv = b.zv_byte;
-                b.text.gpt = b.text.gpt_byte;
-                b.pt = b.pt_byte;
+                b.text.z = CharPos(b.text.z_byte.0);
+                b.begv = CharPos(b.begv_byte.0);
+                b.zv = CharPos(b.zv_byte.0);
+                b.text.gpt = CharPos(b.text.gpt_byte.0);
+                b.pt = CharPos(b.pt_byte.0);
                 let n = b.text.markers.len();
                 for i in 0..n {
                     let m = cur(it).text.markers[i];
                     if let Some(m) = it.heap.marker_mut(m) {
-                        m.charpos = m.bytepos;
+                        m.charpos = CharPos(m.bytepos.0);
                     }
                 }
             }
-            // Convert multibyte form of 8-bit characters to unibyte.
-            let mut pos = BEG;
+            // Convert multibyte form of 8-bit characters to unibyte. The
+            // buffer is unibyte now: character and byte positions coincide,
+            // so POS walks bytes.
+            let mut pos = BEG_BYTE;
             loop {
-                let z = cur(it).text.z;
+                let z = cur(it).text.z_byte;
                 if pos == z {
                     break;
                 }
@@ -955,7 +957,14 @@ eval::defsubr! {
                     // Delete all bytes for this 8-bit character but the last
                     // one, and change the last one to the character code.
                     let bytes = bytes - 1;
-                    del_range_2(it, pos, pos, pos + bytes, pos + bytes, false)?;
+                    del_range_2(
+                        it,
+                        CharPos(pos.0),
+                        pos,
+                        CharPos(pos.0 + bytes),
+                        pos + bytes,
+                        false,
+                    )?;
                     cur_mut(it).text.set_byte(pos, character::char_to_byte8(c));
                     pos += 1;
                 } else {
@@ -972,7 +981,7 @@ eval::defsubr! {
                     let t = &cur(it).text;
                     (t.gpt_byte, t.z_byte)
                 };
-                if flag == Qt && gpt_byte > 1 && gpt_byte < z_byte {
+                if flag == Qt && gpt_byte > BEG_BYTE && gpt_byte < z_byte {
                     let after_gap = cur(it).text.fetch_byte(gpt_byte);
                     if after_gap & 0xC0 == 0x80 {
                         let mut q = gpt_byte - 1;
@@ -983,16 +992,19 @@ eval::defsubr! {
                         // C: LEADING_CODE_P — 0xC0..0xF8.
                         if (0xC0..0xF8).contains(&lead) {
                             let new_gpt = q;
-                            cur_mut(it).text.move_gap_both(new_gpt, new_gpt);
+                            cur_mut(it).text.move_gap_both(CharPos(new_gpt.0), new_gpt);
                         }
                     }
                 }
             }
             // Make the buffer contents valid as multibyte by converting
-            // 8-bit characters to multibyte form.
-            let mut pos = BEG;
+            // 8-bit characters to multibyte form. The buffer is still
+            // unibyte while this runs (`enable-multibyte-characters` is
+            // nil), so character and byte positions coincide and POS walks
+            // bytes.
+            let mut pos = BEG_BYTE;
             loop {
-                let z = cur(it).text.z;
+                let z = cur(it).text.z_byte;
                 if pos == z {
                     break;
                 }
@@ -1017,14 +1029,14 @@ eval::defsubr! {
                     cur_mut(it).text.set_byte(pos, tmp[0]);
                     {
                         let b = cur_mut(it);
-                        b.pt = pos + 1;
+                        b.pt = CharPos(pos.0 + 1);
                         b.pt_byte = pos + 1;
                     }
                     let rest = tmp.len() - 1;
                     insert_1_both(it, &tmp[1..], rest, rest, true, false, false)?;
                     // Now the gap is after the just inserted data.
-                    pos = cur(it).text.gpt;
-                    if pos <= pt {
+                    pos = cur(it).text.gpt_byte;
+                    if CharPos(pos.0) <= pt {
                         pt += rest;
                     }
                 }
@@ -1033,7 +1045,7 @@ eval::defsubr! {
                 let b = cur_mut(it);
                 if pt != b.pt {
                     b.pt = pt;
-                    b.pt_byte = pt;
+                    b.pt_byte = BytePos(pt.0);
                 }
                 // Do this first, so that chars_in_text asks the right
                 // question. set_intervals_multibyte needs it too.
@@ -1043,28 +1055,28 @@ eval::defsubr! {
                 let b = cur_mut(it);
                 let gpt_byte = advance_to_char_boundary(b, b.text.gpt_byte);
                 b.text.gpt_byte = gpt_byte;
-                b.text.gpt = chars_in_range(b, BEG_BYTE, gpt_byte) + BEG;
+                b.text.gpt = BEG + chars_in_range(b, BEG_BYTE, gpt_byte);
                 let z_byte = b.text.z_byte;
-                b.text.z = chars_in_range(b, gpt_byte, z_byte) + b.text.gpt;
+                b.text.z = b.text.gpt + chars_in_range(b, gpt_byte, z_byte);
                 let begv_byte = advance_to_char_boundary(b, b.begv_byte);
                 b.begv_byte = begv_byte;
                 b.begv = if begv_byte > gpt_byte {
-                    chars_in_range(b, gpt_byte, begv_byte) + b.text.gpt
+                    b.text.gpt + chars_in_range(b, gpt_byte, begv_byte)
                 } else {
-                    chars_in_range(b, BEG_BYTE, begv_byte) + BEG
+                    BEG + chars_in_range(b, BEG_BYTE, begv_byte)
                 };
                 let zv_byte = advance_to_char_boundary(b, b.zv_byte);
                 b.zv_byte = zv_byte;
                 b.zv = if zv_byte > gpt_byte {
-                    chars_in_range(b, gpt_byte, zv_byte) + b.text.gpt
+                    b.text.gpt + chars_in_range(b, gpt_byte, zv_byte)
                 } else {
-                    chars_in_range(b, BEG_BYTE, zv_byte) + BEG
+                    BEG + chars_in_range(b, BEG_BYTE, zv_byte)
                 };
                 let byte = advance_to_char_boundary(b, b.pt_byte);
                 let position = if byte > gpt_byte {
-                    chars_in_range(b, gpt_byte, byte) + b.text.gpt
+                    b.text.gpt + chars_in_range(b, gpt_byte, byte)
                 } else {
-                    chars_in_range(b, BEG_BYTE, byte) + BEG
+                    BEG + chars_in_range(b, BEG_BYTE, byte)
                 };
                 b.pt = position;
                 b.pt_byte = byte;

@@ -3,6 +3,7 @@
 //! is not modeled; results are identical.
 
 use eval::Interp;
+use lisp_core::{BytePos, CharPos};
 
 use crate::cur;
 
@@ -14,13 +15,13 @@ use crate::cur;
 /// backward), or END with `counted` the number actually found.
 pub fn find_newline(
     it: &Interp,
-    start: usize,
-    start_byte: Option<usize>,
-    end: Option<usize>,
-    end_byte: Option<usize>,
+    start: CharPos,
+    start_byte: Option<BytePos>,
+    end: Option<CharPos>,
+    end_byte: Option<BytePos>,
     count: i64,
     _allow_quit: bool,
-) -> (usize, usize, i64) {
+) -> (CharPos, BytePos, i64) {
     let b = cur(it);
     let t = &b.text;
     let (end, end_byte) = match end {
@@ -90,7 +91,7 @@ pub fn find_newline(
 }
 
 /// C: `BUFFER_CEILING_OF`.
-fn buffer_ceiling_of(b: &lisp_core::Buffer, bytepos: usize) -> usize {
+fn buffer_ceiling_of(b: &lisp_core::Buffer, bytepos: BytePos) -> BytePos {
     let t = &b.text;
     (if bytepos < t.gpt_byte && t.gpt < b.zv {
         t.gpt_byte
@@ -100,7 +101,7 @@ fn buffer_ceiling_of(b: &lisp_core::Buffer, bytepos: usize) -> usize {
 }
 
 /// C: `BUFFER_FLOOR_OF`.
-fn buffer_floor_of(b: &lisp_core::Buffer, bytepos: usize) -> usize {
+fn buffer_floor_of(b: &lisp_core::Buffer, bytepos: BytePos) -> BytePos {
     let t = &b.text;
     if b.begv <= t.gpt && t.gpt_byte <= bytepos {
         t.gpt_byte
@@ -110,7 +111,12 @@ fn buffer_floor_of(b: &lisp_core::Buffer, bytepos: usize) -> usize {
 }
 
 /// C: `find_newline_no_quit`.
-pub fn find_newline_no_quit(it: &Interp, from: usize, frombyte: usize, cnt: i64) -> (usize, usize) {
+pub fn find_newline_no_quit(
+    it: &Interp,
+    from: CharPos,
+    frombyte: BytePos,
+    cnt: i64,
+) -> (CharPos, BytePos) {
     let (pos, bytepos, _) = find_newline(it, from, Some(frombyte), None, None, cnt, false);
     (pos, bytepos)
 }
@@ -119,10 +125,10 @@ pub fn find_newline_no_quit(it: &Interp, from: usize, frombyte: usize, cnt: i64)
 /// newlines are found, return the position before the last one.
 pub fn find_before_next_newline(
     it: &Interp,
-    from: usize,
-    to: Option<usize>,
+    from: CharPos,
+    to: Option<CharPos>,
     cnt: i64,
-) -> (usize, usize) {
+) -> (CharPos, BytePos) {
     let (mut pos, mut bytepos, counted) = find_newline(it, from, None, to, None, cnt, true);
     if counted == cnt {
         // C: dec_both.
@@ -133,7 +139,7 @@ pub fn find_before_next_newline(
 }
 
 /// C: `scan_newline_from_point` — returns (charpos, bytepos, counted).
-pub fn scan_newline_from_point(it: &Interp, count: i64) -> (usize, usize, i64) {
+pub fn scan_newline_from_point(it: &Interp, count: i64) -> (CharPos, BytePos, i64) {
     let b = cur(it);
     if count <= 0 {
         find_newline(

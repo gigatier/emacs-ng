@@ -66,25 +66,25 @@ pub fn make_gap(it: &mut Interp, nbytes_added: usize) -> R {
 }
 
 /// C: `move_gap_both` on the current buffer.
-pub fn move_gap_both(it: &mut Interp, charpos: usize, bytepos: usize) {
+pub fn move_gap_both(it: &mut Interp, charpos: CharPos, bytepos: BytePos) {
     cur_mut(it).text.move_gap_both(charpos, bytepos);
 }
 
 /// C: `adjust_point`.
 pub fn adjust_point(it: &mut Interp, nchars: i64, nbytes: i64) {
     let b = cur_mut(it);
-    b.pt = (b.pt as i64 + nchars) as usize;
-    b.pt_byte = (b.pt_byte as i64 + nbytes) as usize;
+    b.pt = b.pt.offset(nchars);
+    b.pt_byte = b.pt_byte.offset(nbytes);
 }
 
 /// C: `adjust_markers_for_insert` — adjust the markers of the current
 /// buffer for an insertion of [FROM, TO).
 pub fn adjust_markers_for_insert(
     it: &mut Interp,
-    from: usize,
-    from_byte: usize,
-    to: usize,
-    to_byte: usize,
+    from: CharPos,
+    from_byte: BytePos,
+    to: CharPos,
+    to_byte: BytePos,
     before_markers: bool,
 ) {
     let nchars = to - from;
@@ -113,10 +113,10 @@ pub fn adjust_markers_for_insert(
 /// C: `adjust_markers_for_delete`.
 pub fn adjust_markers_for_delete(
     it: &mut Interp,
-    from: usize,
-    from_byte: usize,
-    to: usize,
-    to_byte: usize,
+    from: CharPos,
+    from_byte: BytePos,
+    to: CharPos,
+    to_byte: BytePos,
 ) {
     // Walk the chain by index: the loop only mutates marker objects, never
     // the chain itself (C: `for (m = BUF_MARKERS (current_buffer); m; m = m->next)`).
@@ -144,8 +144,8 @@ pub fn adjust_markers_for_delete(
 /// C: `adjust_markers_for_replace`.
 fn adjust_markers_for_replace(
     it: &mut Interp,
-    from: usize,
-    from_byte: usize,
+    from: CharPos,
+    from_byte: BytePos,
     old_chars: usize,
     old_bytes: usize,
     new_chars: usize,
@@ -163,8 +163,8 @@ fn adjust_markers_for_replace(
             continue;
         };
         if m.bytepos >= prev_to_byte {
-            m.charpos = (m.charpos as i64 + diff_chars) as usize;
-            m.bytepos = (m.bytepos as i64 + diff_bytes) as usize;
+            m.charpos = m.charpos.offset(diff_chars);
+            m.bytepos = m.bytepos.offset(diff_bytes);
         } else if m.bytepos > from_byte {
             m.charpos = from;
             m.bytepos = from_byte;
@@ -176,10 +176,10 @@ fn adjust_markers_for_replace(
 /// in [FROM, TO] after a replacement that kept character positions.
 fn adjust_markers_bytepos(
     it: &mut Interp,
-    from: usize,
-    from_byte: usize,
-    to: usize,
-    to_byte: usize,
+    from: CharPos,
+    from_byte: BytePos,
+    to: CharPos,
+    to_byte: BytePos,
     use_gap: bool,
 ) {
     let _ = (from_byte, to_byte, use_gap);
@@ -229,9 +229,9 @@ fn reset_var_on_error(it: &mut Interp, arg: LispObject) {
 /// a position to keep valid across the hooks.
 fn signal_before_change(
     it: &mut Interp,
-    start_int: usize,
-    end_int: usize,
-    preserve: Option<&mut usize>,
+    start_int: CharPos,
+    end_int: CharPos,
+    preserve: Option<&mut CharPos>,
 ) -> R {
     // The markers the body creates live only in Rust locals while the
     // hooks run (C: on the conservatively scanned stack); the body roots
@@ -244,25 +244,25 @@ fn signal_before_change(
 
 fn signal_before_change_body(
     it: &mut Interp,
-    start_int: usize,
-    end_int: usize,
-    preserve: Option<&mut usize>,
+    start_int: CharPos,
+    end_int: CharPos,
+    preserve: Option<&mut CharPos>,
 ) -> eval::EvalResult {
-    let start = fix(start_int);
-    let end = fix(end_int);
+    let start = start_int.lisp();
+    let end = end_int.lisp();
     let mut preserve_marker = Qnil;
     let mut start_marker = Qnil;
     let mut end_marker = Qnil;
     it.specbind(Qinhibit_modification_hooks, Qt)?;
 
     // C: PRESERVE_VALUE / PRESERVE_START_END / FETCH_START / FETCH_END.
-    fn preserve_value(it: &mut Interp, preserve: &Option<&mut usize>, pm: &mut LispObject) -> R {
+    fn preserve_value(it: &mut Interp, preserve: &Option<&mut CharPos>, pm: &mut LispObject) -> R {
         if let Some(p) = preserve
             && pm.is_nil()
         {
             let m = f_make_marker(it, &[])?;
             it.push_root(m);
-            set_marker_internal(it, m, fix(**p), Qnil, false)?;
+            set_marker_internal(it, m, p.lisp(), Qnil, false)?;
             *pm = m;
         }
         Ok(())
@@ -293,7 +293,7 @@ fn signal_before_change_body(
             fallback
         } else {
             match it.heap.marker(marker) {
-                Some(m) if m.buffer.is_some() => fix(m.charpos),
+                Some(m) if m.buffer.is_some() => m.charpos.lisp(),
                 _ => Qnil,
             }
         }
@@ -341,7 +341,7 @@ fn signal_before_change_body(
 
 /// C: `signal_after_change` — run `after-change-functions` for a change
 /// at CHARPOS that deleted LENDEL and inserted LENINS characters.
-pub fn signal_after_change(it: &mut Interp, charpos: usize, lendel: usize, lenins: usize) -> R {
+pub fn signal_after_change(it: &mut Interp, charpos: CharPos, lendel: usize, lenins: usize) -> R {
     if !it.var(Qinhibit_modification_hooks).is_nil() {
         return Ok(());
     }
@@ -358,7 +358,9 @@ pub fn signal_after_change(it: &mut Interp, charpos: usize, lendel: usize, lenin
         let z = cur(it).text.z;
         let elt = it.heap.list(&[
             LispObject::from_fixnum((charpos - BEG) as i64),
-            LispObject::from_fixnum(z as i64 - (charpos as i64 - lendel as i64 + lenins as i64)),
+            LispObject::from_fixnum(
+                z.0 as i64 - (charpos.0 as i64 - lendel as i64 + lenins as i64),
+            ),
             LispObject::from_fixnum(lenins as i64 - lendel as i64),
         ]);
         let list = it.global(g().combine_after_change_list);
@@ -377,7 +379,7 @@ pub fn signal_after_change(it: &mut Interp, charpos: usize, lendel: usize, lenin
 
 fn signal_after_change_body(
     it: &mut Interp,
-    charpos: usize,
+    charpos: CharPos,
     lendel: usize,
     lenins: usize,
 ) -> eval::EvalResult {
@@ -389,7 +391,7 @@ fn signal_after_change_body(
         // Actually run the hook functions.
         it.run_hook_with_args_list(
             Qafter_change_functions,
-            &[fix(charpos), fix(charpos + lenins), fix(lendel)],
+            &[charpos.lisp(), (charpos + lenins).lisp(), fix(lendel)],
         )?;
         // There was no error: unarm the reset_on_error.
         it.heap.set_cdr(rvoe, Qnil);
@@ -422,12 +424,12 @@ fn before_change_functions_trivial(it: &mut Interp) -> Result<bool, Unwind> {
 /// C: `prepare_to_modify_buffer_1`.
 fn prepare_to_modify_buffer_1(
     it: &mut Interp,
-    start: usize,
-    end: usize,
-    preserve: Option<&mut usize>,
+    start: CharPos,
+    end: CharPos,
+    preserve: Option<&mut CharPos>,
 ) -> R {
     if !cur(it).bvar(BufferSlot::ReadOnly).is_nil() {
-        barf_if_buffer_read_only(it, fix(start))?;
+        barf_if_buffer_read_only(it, start.lisp())?;
     }
     run_undoable_change(it)?;
     // C: bset_redisplay; verify_interval_modification (text properties:
@@ -446,9 +448,9 @@ fn prepare_to_modify_buffer_1(
 /// the before-change hooks for [START, END).
 pub fn prepare_to_modify_buffer(
     it: &mut Interp,
-    start: usize,
-    end: usize,
-    preserve: Option<&mut usize>,
+    start: CharPos,
+    end: CharPos,
+    preserve: Option<&mut CharPos>,
 ) -> R {
     prepare_to_modify_buffer_1(it, start, end, preserve)
     // C: invalidate_buffer_caches (caches are not modeled).
@@ -456,7 +458,7 @@ pub fn prepare_to_modify_buffer(
 
 /// C: `modify_text` — prepare to modify [START, END) in place and bump the
 /// modification counters.
-pub fn modify_text(it: &mut Interp, start: usize, end: usize) -> R {
+pub fn modify_text(it: &mut Interp, start: CharPos, end: CharPos) -> R {
     prepare_to_modify_buffer(it, start, end, None)?;
     let (modiff, save_modiff) = (cur(it).text.modiff, cur(it).text.save_modiff);
     if modiff <= save_modiff {
@@ -693,7 +695,7 @@ pub fn insert_from_string_before_markers(
 fn insert_from_buffer_1(
     it: &mut Interp,
     buffer: LispObject,
-    from: usize,
+    from: CharPos,
     nchars: usize,
     inherit: bool,
 ) -> R {
@@ -756,7 +758,7 @@ fn insert_from_buffer_1(
 pub fn insert_from_buffer(
     it: &mut Interp,
     buffer: LispObject,
-    charpos: usize,
+    charpos: CharPos,
     nchars: usize,
     inherit: bool,
 ) -> R {
@@ -774,10 +776,10 @@ pub fn insert_from_buffer(
 /// deleted text as a string when RET_STRING (or when undo needs it).
 pub fn del_range_2(
     it: &mut Interp,
-    from: usize,
-    from_byte: usize,
-    to: usize,
-    to_byte: usize,
+    from: CharPos,
+    from_byte: BytePos,
+    to: CharPos,
+    to_byte: BytePos,
     ret_string: bool,
 ) -> eval::EvalResult {
     let nchars_del = to - from;
@@ -815,8 +817,8 @@ pub fn del_range_2(
     if from < pt {
         adjust_point(
             it,
-            from as i64 - pt.min(to) as i64,
-            from_byte as i64 - pt_byte.min(to_byte) as i64,
+            from.delta(pt.min(to)),
+            from_byte.delta(pt_byte.min(to_byte)),
         );
     }
     // C: offset_intervals (later).
@@ -845,7 +847,7 @@ pub fn del_range_1(
     prepare: bool,
     ret_string: bool,
 ) -> eval::EvalResult {
-    let (begv, zv) = (cur(it).begv as i64, cur(it).zv as i64);
+    let (begv, zv) = (cur(it).begv.0 as i64, cur(it).zv.0 as i64);
     let mut from = from.max(begv);
     let mut to = to.min(zv);
     if to <= from {
@@ -853,12 +855,12 @@ pub fn del_range_1(
     }
     if prepare {
         let range_length = to - from;
-        let mut f = from as usize;
-        prepare_to_modify_buffer(it, f, to as usize, Some(&mut f))?;
-        from = f as i64;
-        to = (cur(it).zv as i64).min(from + range_length);
+        let mut f = CharPos(from as usize);
+        prepare_to_modify_buffer(it, f, CharPos(to as usize), Some(&mut f))?;
+        from = f.0 as i64;
+        to = (cur(it).zv.0 as i64).min(from + range_length);
     }
-    let (from, to) = (from as usize, to as usize);
+    let (from, to) = (CharPos(from as usize), CharPos(to as usize));
     let from_byte = cur(it).charpos_to_bytepos(from);
     let to_byte = cur(it).charpos_to_bytepos(to);
     let deletion = del_range_2(it, from, from_byte, to, to_byte, ret_string)?;
@@ -869,18 +871,18 @@ pub fn del_range_1(
 }
 
 /// C: `del_range`.
-pub fn del_range(it: &mut Interp, from: usize, to: usize) -> R {
-    del_range_1(it, from as i64, to as i64, true, false)?;
+pub fn del_range(it: &mut Interp, from: CharPos, to: CharPos) -> R {
+    del_range_1(it, from.0 as i64, to.0 as i64, true, false)?;
     Ok(())
 }
 
 /// C: `del_range_both`.
 pub fn del_range_both(
     it: &mut Interp,
-    from: usize,
-    from_byte: usize,
-    to: usize,
-    to_byte: usize,
+    from: CharPos,
+    from_byte: BytePos,
+    to: CharPos,
+    to_byte: BytePos,
     prepare: bool,
 ) -> R {
     let b = cur(it);
@@ -920,8 +922,8 @@ pub fn del_range_both(
 #[allow(clippy::too_many_arguments)]
 pub fn replace_range(
     it: &mut Interp,
-    from: usize,
-    to: usize,
+    from: CharPos,
+    to: CharPos,
     new: LispObject,
     prepare: bool,
     inherit: bool,
@@ -1041,8 +1043,8 @@ pub fn replace_range(
     if from < pt {
         adjust_point(
             it,
-            (from + inschars) as i64 - pt.min(to) as i64,
-            (from_byte + outgoing_insbytes) as i64 - pt_byte.min(to_byte) as i64,
+            (from + inschars).delta(pt.min(to)),
+            (from_byte + outgoing_insbytes).delta(pt_byte.min(to_byte)),
         );
     }
     {
@@ -1132,8 +1134,8 @@ fn combine_after_change_execute_body(
     }
     // Get the current start and end positions of the range that was
     // changed.
-    let begpos = BEG as i64 + beg;
-    let endpos = z as i64 - end;
+    let begpos = BEG.0 as i64 + beg;
+    let endpos = z.0 as i64 - end;
     // We are about to handle these, so discard them.
     it.set_global(g().combine_after_change_list, Qnil);
     // Now run the after-change functions for real. Turn off the flag
@@ -1142,7 +1144,7 @@ fn combine_after_change_execute_body(
     it.record_unwind_protect(combine_after_change_execute_1, combine);
     signal_after_change(
         it,
-        begpos as usize,
+        CharPos(begpos as usize),
         (endpos - begpos - change).max(0) as usize,
         (endpos - begpos).max(0) as usize,
     )?;

@@ -129,7 +129,7 @@ impl Heap {
                     let bytepos = if m.buffer.is_none() {
                         0
                     } else {
-                        m.bytepos as u64
+                        m.bytepos.0 as u64
                     };
                     let buf = m.buffer.map_or(0, |b| b.xhash());
                     sxhash_combine(buf, bytepos)

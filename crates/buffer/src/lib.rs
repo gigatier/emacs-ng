@@ -131,6 +131,16 @@ pub(crate) fn clip_to_bounds(lower: i64, num: i64, upper: i64) -> i64 {
     }
 }
 
+/// C: `clip_to_bounds (BEGV, pos, ZV)` on a character position.
+pub(crate) fn clip_char(lower: CharPos, num: i64, upper: CharPos) -> CharPos {
+    CharPos(clip_to_bounds(lower.0 as i64, num, upper.0 as i64) as usize)
+}
+
+/// C: `clip_to_bounds (BEGV_BYTE, pos, ZV_BYTE)` on a byte position.
+pub(crate) fn clip_byte(lower: BytePos, num: i64, upper: BytePos) -> BytePos {
+    BytePos(clip_to_bounds(lower.0 as i64, num, upper.0 as i64) as usize)
+}
+
 /// C: `CHECK_FIXNUM_COERCE_MARKER` as a value.
 pub(crate) fn fix_position(it: &mut Interp, pos: LispObject) -> Result<i64, eval::interp::Unwind> {
     it.fix_position(pos)

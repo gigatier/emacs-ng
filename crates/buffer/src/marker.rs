@@ -5,7 +5,7 @@ use eval::Interp;
 use eval::interp::Unwind;
 use lisp_core::*;
 
-use crate::{bool_to_lisp, buf, buf_mut, clip_to_bounds, cur, fix};
+use crate::{bool_to_lisp, buf, buf_mut, clip_byte, clip_char, cur};
 
 type R = Result<(), Unwind>;
 
@@ -48,8 +48,8 @@ pub fn attach_marker(
     it: &mut Interp,
     marker: LispObject,
     b: LispObject,
-    charpos: usize,
-    bytepos: usize,
+    charpos: CharPos,
+    bytepos: BytePos,
 ) {
     let old = it.heap.marker(marker).and_then(|m| m.buffer);
     {
@@ -70,8 +70,8 @@ pub fn attach_marker(
 pub fn build_marker(
     it: &mut Interp,
     buffer: LispObject,
-    charpos: usize,
-    bytepos: usize,
+    charpos: CharPos,
+    bytepos: BytePos,
 ) -> LispObject {
     let m = it.heap.make_marker();
     attach_marker(it, m, buffer, charpos, bytepos);
@@ -109,10 +109,10 @@ pub fn set_marker_internal(
         m.bytepos = pm.bytepos;
         m.charpos = pm.charpos;
     } else {
-        let (charpos, mut bytepos): (i64, Option<usize>) = if let Some(n) = position.as_fixnum() {
+        let (charpos, mut bytepos): (i64, Option<BytePos>) = if let Some(n) = position.as_fixnum() {
             (n, None)
         } else if let Some(pm) = pos_marker {
-            (pm.charpos as i64, Some(pm.bytepos))
+            (pm.charpos.0 as i64, Some(pm.bytepos))
         } else {
             return Err(it.wrong_type_argument(Qinteger_or_marker_p, position));
         };
@@ -124,7 +124,7 @@ pub fn set_marker_internal(
                 (BEG, bb.text.z, BEG_BYTE, bb.text.z_byte)
             }
         };
-        let charpos = clip_to_bounds(lo as i64, charpos, hi as i64) as usize;
+        let charpos = clip_char(lo, charpos, hi);
         // Don't believe BYTEPOS if it comes from a different buffer, since
         // that buffer might have a very different correspondence between
         // character and byte positions.
@@ -133,7 +133,7 @@ pub fn set_marker_internal(
         }
         let bytepos = match bytepos {
             None => buf(it, b).charpos_to_bytepos(charpos),
-            Some(bp) => clip_to_bounds(lo_b as i64, bp as i64, hi_b as i64) as usize,
+            Some(bp) => clip_byte(lo_b, bp.0 as i64, hi_b),
         };
         attach_marker(it, marker, b, charpos, bytepos);
     }
@@ -155,8 +155,8 @@ pub fn set_marker_both(
     it: &mut Interp,
     marker: LispObject,
     buffer: LispObject,
-    charpos: usize,
-    bytepos: usize,
+    charpos: CharPos,
+    bytepos: BytePos,
 ) -> eval::EvalResult {
     let b = live_buffer(it, buffer)?;
     check_marker(it, marker)?;
@@ -198,7 +198,7 @@ eval::defsubr! {
         Ok(if m.buffer.is_none() {
             Qnil
         } else {
-            fix(m.charpos)
+            m.charpos.lisp()
         })
     }
 }
@@ -209,7 +209,7 @@ eval::defsubr! {
     fn f_marker_last_position(it, marker) -> eval::EvalResult {
         check_marker(it, marker)?;
         let m = *it.heap.marker(marker).expect("marker");
-        Ok(fix(m.charpos))
+        Ok(m.charpos.lisp())
     }
 }
 
