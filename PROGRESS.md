@@ -32,14 +32,16 @@ current and `read` advances point in it. The golden corpus
 **byte-identical** to the 30.2 oracle, also under GC stress
 (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
 reached (Phase 1: 106/106 corpus files byte-identical).
-Size check (2026-11-22, after the buffer-locals slice): 29.9K lines of
-Rust (lisp-core 7.2K, reader 3.2K, eval 14.3K, buffer 4.7K, remacs 0.3K,
-test-oracle 0.2K; `find crates -name '*.rs' | xargs cat | wc -l`)
+Size check (2026-11-22, after the five Rust-idiom tasks): 31.2K lines
+of Rust (lisp-core 7.2K, reader 3.2K, eval 15.2K, buffer 5.0K, remacs
+0.3K, test-oracle 0.2K; `find crates -name '*.rs' | xargs cat | wc -l`)
 against the 57.2K lines of C in scope for Phases 0–3 so far (lisp.h,
 alloc.c, lread.c, print.c, eval.c, data.c, fns.c, floatfns.c, bignum.c,
 buffer.c, buffer.h, insdel.c, marker.c, undo.c, editfns.c); the whole C
 core is 559K lines. DEFUN coverage by C file (433 subrs defined;
-counted by name against the C `DEFUN`s): eval.c 50/50, data.c 114/120
+counted by name against the C `DEFUN`s, our side via
+`grep -rhoE 'S_[A-Z0-9_]+ = "[^"]+"' crates/*/src | sort -u | wc -l`):
+eval.c 50/50, data.c 114/120
 (the six left are native-comp, symbols-with-position and user-ptr),
 fns.c 98/107, floatfns.c 25/25, alloc.c 18/22, print.c 9/11,
 lread.c 12/20, character.c 7/10, editfns.c 60/80, buffer.c 30/53,
@@ -52,13 +54,11 @@ and `defmacro` work. `subr.el` stops on keymap construction
 variables `system-type`, `emacs-version`, `minibuffer-local-map` —
 nothing else in its load path is missing (measured by stubbing those and
 reloading).
-**Next (in order):** the Rust-idiom tasks listed under "Rust idiom
-tasks" below (scoped root/specpdl guards, the typed primitive macro,
-`Option` for nil-sentinel fields, marker-loop clones, position
-newtypes); then char-tables (chartab.c, so case/syntax/display tables
-and `char-width-table` can exist), intervals/text properties on buffer
-text, overlays, and a minimal keymap-construction subset of keymap.c —
-what `subr.el` needs.
+**Next (in order):** char-tables (chartab.c, so case/syntax/display
+tables and `char-width-table` can exist), intervals/text properties on
+buffer text, overlays, and a minimal keymap-construction subset of
+keymap.c — what `subr.el` needs. The five Rust-idiom tasks from the
+2026-11-22 review are done (see "Rust idiom tasks" below).
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
   gitignored).
@@ -797,26 +797,41 @@ doublings, interleaved uninterns):
   without a `save-current-buffer` (GNU Emacs falls back to
   `*Messages*`, which does not exist here).
 
-### Rust idiom tasks (scheduled next, from the 2026-11-22 review)
+### Rust idiom tasks (from the 2026-11-22 review; all done 2026-11-22)
 The port is memory-safe (zero `unsafe`), uses exhaustive enums for every
-C tag switch and `Result` for every non-local exit, but still leaves
-some runtime invariants to convention. Each item below is a task:
-- [ ] Scoped guards for GC roots and the specpdl (`with_roots`,
-      `with_unwind`): both bugs found while porting buffers were an early
-      `?` leaving an unwind entry behind and a local held across a Lisp
-      call without a root. Convert every manual `push_root`/`pop_root` and
-      `specpdl_index`/`unbind_to` site outside the evaluator core.
-- [ ] A typed primitive macro (`defsubr!`): named `LispObject`
-      parameters instead of `a[0]`/`a[1]`, arity checked against the
-      parameter list at compile time, declarative registration tables.
-      Argument type checks stay explicit in the body, in C's order, so
-      error precedence is unchanged.
-- [ ] `Option<LispObject>` instead of a nil sentinel for `Marker.buffer`,
-      `Blv.where_`, `Buffer.base_buffer`.
-- [ ] Marker adjustment loops without cloning the marker vector on every
-      insertion and deletion.
-- [ ] `CharPos`/`BytePos` newtypes for buffer positions instead of
-      `usize` with `as i64` deltas.
+C tag switch and `Result` for every non-local exit, but at the review it
+still left some runtime invariants to convention. Each item below was a
+task; each was verified with the full suite (workspace tests, GC-stress
+golden corpus byte-identical, clippy clean, fmt clean) before commit:
+- [x] Scoped guards for GC roots and the specpdl (`with_roots`,
+      `with_root`, `with_root_scope`, `with_unwind`; commit ff4ddcc):
+      both bugs found while porting buffers were an early `?` leaving an
+      unwind entry behind and a local held across a Lisp call without a
+      root. `pop_root`/`pop_roots_to`/`root_unwind` are gone; the only
+      `specpdl_index` uses left are the mechanism itself
+      (`condition-case` handler depth).
+- [x] A typed primitive macro (`defsubr!`/`defspecial!`; commit c90425a):
+      named `LispObject` parameters (C's DEFUN parameter names) instead
+      of `a[0]`/`a[1]`, arity checked against the parameter list at
+      compile time, `register_subrs` tables. Argument type checks stay
+      explicit in the body, in C's order, so error precedence is
+      unchanged. Residue: ~30 primitives keep generic `argN` names where
+      the C name clashed with a local in the body.
+- [x] `Option<LispObject>` instead of a nil sentinel for `Marker.buffer`,
+      `Blv.where_`, `Buffer.base_buffer` (commit 4d23335).
+- [x] Marker adjustment loops iterate the chain by index instead of
+      cloning the marker vector on every insertion and deletion (commit
+      6588421).
+- [x] `CharPos`/`BytePos` newtypes for buffer positions (lisp-core
+      `position_newtype!`: `BEG`, `.lisp()`, `.offset(i64)`,
+      `.delta(other)`, `± usize`, `Self - Self -> usize`) instead of
+      `usize` with `as i64` deltas, through lisp-core, eval, the reader
+      and the buffer crate (commit 9311b81). The conversion flagged the
+      places where C silently reuses one variable as both kinds of
+      position (`set-buffer-multibyte`'s conversion loops, the unibyte
+      branch of `compare-buffer-substrings`); they now say
+      `CharPos(pos.0)`/`BytePos(i1.0)` explicitly. String offsets in
+      `insert_from_string` stay plain `usize`.
 
 ### Deferred within Phase 3 (next slices)
 - Text properties on buffer text (intervals.c: `offset_intervals`,
