@@ -106,19 +106,19 @@ pub(crate) fn hash_string(bytes: &[u8]) -> u64 {
 
 /// C: `sxhash_combine`, src/lisp.h:
 /// `(x << 4) + (x >> (EMACS_INT_WIDTH - 4)) + y` on `EMACS_UINT`.
-fn sxhash_combine(x: u64, y: u64) -> u64 {
+pub fn sxhash_combine(x: u64, y: u64) -> u64 {
     (x << 4).wrapping_add(x >> 60).wrapping_add(y)
 }
 
 /// C: `reduce_emacs_uint_to_hash_hash`, src/lisp.h
 /// (`hash_hash_t` is `unsigned int`).
-fn reduce_emacs_uint_to_hash_hash(x: u64) -> u32 {
+pub fn reduce_emacs_uint_to_hash_hash(x: u64) -> u32 {
     (x ^ (x >> 32)) as u32
 }
 
 /// C: `knuth_hash`, src/lisp.h — multiplicative hashing reducing to
 /// `bits` wide.
-fn knuth_hash(hash: u32, bits: u32) -> usize {
+pub(crate) fn knuth_hash(hash: u32, bits: u32) -> usize {
     let alpha: u32 = 2654435769; // 2**32 / phi
     let product = hash.wrapping_mul(alpha);
     // C converts to a wider type "so that the shift works when BITS == 0".

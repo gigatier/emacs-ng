@@ -2,86 +2,11 @@
 //! features. Hash tables, `secure-hash`, base64 and string collation
 //! arrive in later slices.
 
-use std::collections::HashMap;
-
 use lisp_core::character::{char_string, string_char_and_length};
 use lisp_core::*;
 use num_traits::{Signed, ToPrimitive};
 
 use crate::interp::{EvalResult, Interp, Unwind};
-
-/// C: `FOR_EACH_TAIL_INTERNAL`, src/lisp.h — Brent's teleporting
-/// tortoise-hare cycle detection over a list's tails.
-///
-/// `step` yields each cons tail in turn; after it returns `None`, `tail`
-/// is the terminating non-cons (`CHECK_LIST_END` target) and `cycle`
-/// tells whether a cycle was detected instead (`FOR_EACH_TAIL` signals
-/// `circular-list` with `tail`; `FOR_EACH_TAIL_SAFE` just stops).
-pub struct TailIter {
-    pub tail: LispObject,
-    pub tortoise: LispObject,
-    max: i64,
-    n: i64,
-    q: u16,
-    pub cycle: bool,
-    started: bool,
-}
-
-impl TailIter {
-    pub fn new(list: LispObject) -> Self {
-        TailIter {
-            tail: list,
-            tortoise: list,
-            max: 2,
-            n: 0,
-            q: 2,
-            cycle: false,
-            started: false,
-        }
-    }
-
-    /// Advance to the next cons tail; `None` at the end or on a cycle.
-    pub fn step(&mut self, heap: &Heap) -> Option<LispObject> {
-        if !self.started {
-            self.started = true;
-            return if self.tail.is_cons() {
-                Some(self.tail)
-            } else {
-                None
-            };
-        }
-        if !self.tail.is_cons() || self.cycle {
-            return None;
-        }
-        // The increment expression of the C macro.
-        self.tail = heap.cdr(self.tail);
-        self.q = self.q.wrapping_sub(1);
-        let check = if self.q != 0 {
-            true
-        } else {
-            self.n -= 1;
-            if 0 < self.n {
-                true
-            } else {
-                self.max <<= 1;
-                self.n = self.max;
-                self.q = self.n as u16;
-                self.n >>= 16;
-                self.tortoise = self.tail;
-                false
-            }
-        };
-        if check && self.tail == self.tortoise {
-            self.cycle = true;
-            return None;
-        }
-        if self.tail.is_cons() {
-            Some(self.tail)
-        } else {
-            None
-        }
-    }
-}
 
 impl Interp {
     /// Finish a `FOR_EACH_TAIL` loop: signal `circular-list` on a cycle,
@@ -513,181 +438,45 @@ impl Interp {
 
     /// C: `same_float` — bitwise identity.
     pub fn same_float(&self, a: LispObject, b: LispObject) -> bool {
-        self.heap.float_value(a).to_bits() == self.heap.float_value(b).to_bits()
+        self.heap.same_float(a, b)
     }
 
     /// C: `Feql`.
     pub fn feql(&self, a: LispObject, b: LispObject) -> bool {
-        if a.is_float() {
-            b.is_float() && self.same_float(a, b)
-        } else if let Some(ba) = self.heap.bignum(a) {
-            self.heap.bignum(b).is_some_and(|bb| ba == bb)
-        } else {
-            a == b
-        }
+        self.heap.eql(a, b)
     }
 
     /// C: `Fequal`.
     pub fn fequal(&mut self, a: LispObject, b: LispObject) -> EvalResult {
-        let mut ht: Option<HashMap<LispObject, Vec<LispObject>>> = None;
+        let mut ht: EqualTable = None;
         let eq = self.internal_equal(a, b, EqualKind::Plain, 0, &mut ht)?;
         Ok(if eq { Qt } else { Qnil })
     }
 
-    /// C: `internal_equal`, src/fns.c.
-    fn internal_equal(
+    /// C: `internal_equal`, src/fns.c. The structural walk is
+    /// `Heap::internal_equal` in lisp-core (the reader needs it for
+    /// `equal`-keyed hash table literals); this turns its exits into the
+    /// C signals.
+    pub fn internal_equal(
         &mut self,
         o1: LispObject,
         o2: LispObject,
         kind: EqualKind,
         depth: i32,
-        ht: &mut Option<HashMap<LispObject, Vec<LispObject>>>,
+        ht: &mut EqualTable,
     ) -> Result<bool, Unwind> {
-        let mut o1 = o1;
-        let mut o2 = o2;
-        let mut depth = depth;
-        loop {
-            if depth > 10 {
-                if depth > 200 {
-                    return Err(self.error("Stack overflow in equal"));
-                }
-                if o1.is_cons() || o1.is_vectorlike() {
-                    let table = ht.get_or_insert_with(HashMap::new);
-                    match table.get_mut(&o1) {
-                        Some(seen) => {
-                            // `o1' was seen already.
-                            if seen.contains(&o2) {
-                                return Ok(true);
-                            }
-                            seen.push(o2);
-                        }
-                        None => {
-                            table.insert(o1, vec![o2]);
-                        }
-                    }
-                }
-            }
-            if o1 == o2 {
-                return Ok(true);
-            }
-            if o1.xtype() != o2.xtype() {
-                return Ok(false);
-            }
-            match o1.xtype() {
-                LispType::Float => return Ok(self.same_float(o1, o2)),
-                LispType::Cons => {
-                    let mut it = TailIter::new(o1);
-                    while let Some(tail) = it.step(&self.heap) {
-                        if !o2.is_cons() {
-                            return Ok(false);
-                        }
-                        let a = self.heap.car(tail);
-                        let b = self.heap.car(o2);
-                        if !self.internal_equal(a, b, kind, depth + 1, ht)? {
-                            return Ok(false);
-                        }
-                        o2 = self.heap.cdr(o2);
-                        if self.heap.cdr(tail) == o2 {
-                            return Ok(true);
-                        }
-                    }
-                    if it.cycle {
-                        return Err(self.circular_list(it.tail));
-                    }
-                    o1 = it.tail;
-                    depth += 1;
-                    continue; // tail_recurse
-                }
-                LispType::Vectorlike => {
-                    // Compare bignums by value (C: BIGNUMP → mpz_cmp).
-                    if let (Some(b1), Some(b2)) = (self.heap.bignum(o1), self.heap.bignum(o2)) {
-                        return Ok(b1 == b2);
-                    }
-                    // Pseudovectors have the type encoded in the size
-                    // field, so this test checks the type too.
-                    let same_kind = matches!(
-                        (self.heap.vectorlike(o1), self.heap.vectorlike(o2)),
-                        (Vectorlike::Normal(_), Vectorlike::Normal(_))
-                            | (Vectorlike::Closure(_), Vectorlike::Closure(_))
-                            | (Vectorlike::Record(_), Vectorlike::Record(_))
-                    );
-                    if !same_kind {
-                        // Obarrays and subrs: only `eq` objects are equal
-                        // (C: PVEC_* below PVEC_CLOSURE compare false).
-                        return Ok(false);
-                    }
-                    let size = self.heap.pvsize(o1).unwrap();
-                    if self.heap.pvsize(o2) != Some(size) {
-                        return Ok(false);
-                    }
-                    for i in 0..size {
-                        let v1 = self.heap.vector_ref(o1, i);
-                        let v2 = self.heap.vector_ref(o2, i);
-                        if !self.internal_equal(v1, v2, kind, depth + 1, ht)? {
-                            return Ok(false);
-                        }
-                    }
-                    return Ok(true);
-                }
-                LispType::String => {
-                    let (s1, s2) = (self.heap.string(o1), self.heap.string(o2));
-                    let same = s1.nchars() == s2.nchars()
-                        && s1.nbytes() == s2.nbytes()
-                        && s1.bytes() == s2.bytes();
-                    if !same {
-                        return Ok(false);
-                    }
-                    if kind == EqualKind::IncludingProperties {
-                        return self.compare_string_intervals(o1, o2);
-                    }
-                    return Ok(true);
-                }
-                _ => return Ok(false),
-            }
+        match self.heap.internal_equal(o1, o2, kind, depth, ht) {
+            Ok(b) => Ok(b),
+            Err(e) => Err(self.equal_error(e)),
         }
     }
 
-    /// C: `compare_string_intervals`, src/intervals.c, over our interval
-    /// stand-in: same interval boundaries with `equal` plists would be
-    /// too lenient — C's `intervals_equal` requires the same properties
-    /// with `eq` values.
-    fn compare_string_intervals(&mut self, s1: LispObject, s2: LispObject) -> Result<bool, Unwind> {
-        let i1 = self.heap.string(s1).intervals().to_vec();
-        let i2 = self.heap.string(s2).intervals().to_vec();
-        if i1.len() != i2.len() {
-            return Ok(false);
+    /// The signals behind `internal_equal`'s error exits.
+    pub fn equal_error(&mut self, e: EqualError) -> Unwind {
+        match e {
+            EqualError::StackOverflow => self.error("Stack overflow in equal"),
+            EqualError::CircularList(tail) => self.circular_list(tail),
         }
-        for ((b1, e1, p1), (b2, e2, p2)) in i1.iter().zip(i2.iter()) {
-            if b1 != b2 || e1 != e2 || !self.intervals_equal(*p1, *p2)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    /// C: `intervals_equal_1` on two plists: same length, every property
-    /// of one present in the other with an `eq` value.
-    fn intervals_equal(&mut self, p1: LispObject, p2: LispObject) -> Result<bool, Unwind> {
-        let l1 = self.list_length(p1)?;
-        let l2 = self.list_length(p2)?;
-        if l1 != l2 {
-            return Ok(false);
-        }
-        let mut tail = p1;
-        while tail.is_cons() {
-            let prop = self.heap.car(tail);
-            let v1 = self.heap.car(self.heap.cdr(tail));
-            let m = self.plist_member(p2, prop)?;
-            if m.is_nil() {
-                return Ok(false);
-            }
-            let v2 = self.heap.car(self.heap.cdr(m));
-            if v1 != v2 {
-                return Ok(false);
-            }
-            tail = self.heap.cdr(self.heap.cdr(tail));
-        }
-        Ok(true)
     }
 
     // ----------------------------------------------------------------
@@ -1556,12 +1345,6 @@ impl Interp {
         }
         Err(self.xsignal2(Qtype_mismatch, a, b))
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EqualKind {
-    Plain,
-    IncludingProperties,
 }
 
 fn bool_to_lisp(b: bool) -> LispObject {

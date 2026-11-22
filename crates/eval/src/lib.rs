@@ -43,6 +43,7 @@ pub mod errors;
 pub mod eval;
 pub mod floatfns;
 pub mod fns;
+pub mod hash;
 pub mod interp;
 pub mod lread;
 pub mod printfns;

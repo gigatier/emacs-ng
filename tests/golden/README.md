@@ -48,6 +48,22 @@ Writing rules for corpus files:
 - Avoid fixnum overflow until the bignum slice lands.
 - Give every global a file-specific prefix (`sf-`, `fn-`, `data-`, ...)
   since all forms of a file share one interpreter.
+- Hash codes of symbols and other heap objects (`sxhash-eq` of a cons,
+  `sxhash-equal` of a list containing a symbol, `eq`-table bucket
+  layouts for symbol keys) are address-based in C and differ run to
+  run; compare them only through `=` between two computations, never
+  print them. Fixnums, floats, bignums, strings and structures of those
+  hash identically and may be printed.
+- Avoid relying on an unreferenced object being collected (weak
+  tables): the C GC scans the stack conservatively and may keep it.
+  Test that strongly referenced entries survive; the removal path is
+  covered by lisp-core unit tests.
+
+Emacs's own `emacs/test/src/*-tests.el` suites are the richest source
+of cases. They need ERT and subr.el, so until the bootstrap files
+load, mine individual `should` bodies that use only C primitives into
+these files (rewrite `dolist`/`dotimes`/`defun`/`last` with `while`,
+`defalias`, manual loops) and note the ERT test name in a comment.
 
 To run a single file by hand:
 

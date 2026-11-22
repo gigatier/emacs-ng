@@ -374,6 +374,8 @@ builtin_symbols! {
     (file_error, Qfile_error, "file-error"),
     (error_message_string, Qerror_message_string, "error-message-string"),
     (integer_width, Qinteger_width, "integer-width"),
+    (Crehash_size, QCrehash_size, ":rehash-size"),
+    (Crehash_threshold, QCrehash_threshold, ":rehash-threshold"),
 }
 
 /// Number of builtin symbols; the first `N_BUILTIN_SYMBOLS` arena slots

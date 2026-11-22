@@ -9,7 +9,7 @@ use lisp_core::character::{
     MAX_5_BYTE_CHAR, byte8_to_char, char_string, char_to_byte8, string_char_and_length,
 };
 use lisp_core::{
-    Heap, Interned, LispObject, LispType, Qbackquote, Qcomma, Qcomma_at, Qfunction, Qquote,
+    Heap, Interned, LispObject, LispType, Qbackquote, Qcomma, Qcomma_at, Qeql, Qfunction, Qquote,
     Vectorlike,
 };
 
@@ -96,6 +96,17 @@ enum PE {
         size: usize,
         truncated: bool,
         close: &'static str,
+    },
+    /// C: `PE_hash` — print the rest of a hash table's `data (...)`.
+    Hash {
+        obj: LispObject,
+        /// Number of objects (keys and values) to print.
+        nobjs: usize,
+        /// Table slot of the next key (or the current value).
+        idx: usize,
+        /// Objects printed so far; even → a key is next, odd → a value.
+        printed: usize,
+        truncated: bool,
     },
 }
 
@@ -267,6 +278,8 @@ impl<'h> Printer<'h> {
                             Obarray(usize),
                             Subr(&'static str),
                             Bignum(String),
+                            /// test name, weakness, purecopy, count
+                            HashTable(LispObject, lisp_core::Weakness, bool, usize),
                         }
                         let kind = match self.heap.vectorlike(obj) {
                             // C: print_stack_push_vector ("[", "]", ...)
@@ -279,11 +292,54 @@ impl<'h> Printer<'h> {
                             Vectorlike::Subr(s) => Kind::Subr(s.name),
                             // C: print_bignum — decimal digits.
                             Vectorlike::Bignum(b) => Kind::Bignum(b.to_string()),
+                            Vectorlike::HashTable(h) => Kind::HashTable(
+                                h.test.name,
+                                h.weakness,
+                                h.purecopy,
+                                h.count as usize,
+                            ),
                         };
                         match kind {
                             Kind::Bignum(s) => {
                                 self.print_str(&s);
                                 self.depth -= 1;
+                            }
+                            Kind::HashTable(test_name, weakness, purecopy, count) => {
+                                // C: PVEC_HASH_TABLE in print_object —
+                                // a readable `#s(hash-table ...)` form.
+                                self.print_str("#s(hash-table");
+                                if test_name != Qeql {
+                                    self.print_str(" test ");
+                                    self.print_symbol(test_name, escapeflag);
+                                }
+                                if weakness != lisp_core::Weakness::None {
+                                    self.print_str(" weakness ");
+                                    self.print_symbol(weakness.symbol(), escapeflag);
+                                }
+                                if purecopy {
+                                    self.print_str(" purecopy t");
+                                }
+                                if count > 0 {
+                                    self.print_str(" data (");
+                                    // Don't print more elements than the
+                                    // specified maximum.
+                                    let size = match self.flags.length {
+                                        Some(l) if l >= 0 && (l as usize) < count => l as usize,
+                                        _ => count,
+                                    };
+                                    self.stack.push(PE::Hash {
+                                        obj,
+                                        nobjs: size * 2,
+                                        idx: 0,
+                                        printed: 0,
+                                        truncated: size < count,
+                                    });
+                                } else {
+                                    // Empty table: we can omit the data
+                                    // entirely.
+                                    self.printchar(')' as u32);
+                                    self.depth -= 1;
+                                }
                             }
                             Kind::Vector(size, open, close) => {
                                 self.print_str(open);
@@ -361,6 +417,49 @@ impl<'h> Printer<'h> {
                             close,
                         });
                         obj = elem;
+                        continue 'print_obj;
+                    }
+
+                    PE::Hash {
+                        obj: hobj,
+                        nobjs,
+                        mut idx,
+                        printed,
+                        truncated,
+                    } => {
+                        if printed >= nobjs {
+                            if truncated {
+                                if printed > 0 {
+                                    self.printchar(' ' as u32);
+                                }
+                                self.print_str("...");
+                            }
+                            self.print_str("))");
+                            self.depth -= 1;
+                            continue; // keep unwinding
+                        }
+                        if printed > 0 {
+                            self.printchar(' ' as u32);
+                        }
+                        let h = self.heap.hash_table(hobj).expect("hash table");
+                        let next = if printed & 1 == 0 {
+                            while !h.entry_used(idx) {
+                                idx += 1;
+                            }
+                            h.key(idx as lisp_core::HashIdx)
+                        } else {
+                            let v = h.value(idx as lisp_core::HashIdx);
+                            idx += 1;
+                            v
+                        };
+                        self.stack.push(PE::Hash {
+                            obj: hobj,
+                            nobjs,
+                            idx,
+                            printed: printed + 1,
+                            truncated,
+                        });
+                        obj = next;
                         continue 'print_obj;
                     }
 

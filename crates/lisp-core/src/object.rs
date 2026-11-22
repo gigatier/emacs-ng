@@ -106,9 +106,45 @@ impl LispObject {
     /// C: `Qnil`. The all-zero pattern: symbol tag (0) + symbol index 0.
     pub const NIL: LispObject = LispObject(0);
 
+    /// C: `XLI` — the raw word. Only the hashing code looks at it;
+    /// nothing else may depend on handle bit patterns.
     #[cfg(test)]
     pub(crate) const fn to_bits(self) -> u64 {
         self.0
+    }
+
+    /// C: `XHASH` (`XUFIXNUM_RAW`), src/lisp.h — the raw word shifted
+    /// right by `INTTYPEBITS`, the identity hash of any object. For a
+    /// fixnum this is its unsigned value; for heap objects C gets address
+    /// bits where we get arena-handle bits (see `sxhash.rs`).
+    pub(crate) const fn xhash(self) -> u64 {
+        self.0 >> INTTYPEBITS
+    }
+
+    /// C: `XTYPE` as its numeric `enum Lisp_Type` value (`Lisp_Int0` and
+    /// `Lisp_Int1` kept distinct), for `sxhash_eq`'s `XHASH (k) ^ XTYPE (k)`.
+    pub(crate) const fn type_tag(self) -> u64 {
+        self.0 & TAG_MASK
+    }
+
+    /// C: `HASH_UNUSED_ENTRY_KEY` (`INVALID_LISP_VALUE`, src/lisp.h) — the
+    /// key marking an unused hash table slot. A float-tagged handle with
+    /// an index no arena ever reaches; it is never a valid Lisp value and
+    /// the GC skips it (C's `mark_object` must cope with it the same way).
+    pub const HASH_UNUSED_ENTRY_KEY: LispObject =
+        LispObject((u32::MAX as u64) << GCTYPEBITS | TAG_FLOAT);
+
+    /// C: `make_ufixnum`, src/lisp.h — N is taken modulo 2**FIXNUM_BITS
+    /// (values at or above 2**61 read back negative, exactly as in C; the
+    /// `sxhash-*` primitives rely on this).
+    pub const fn from_ufixnum(n: u64) -> Self {
+        Self((n << INTTYPEBITS).wrapping_add(TAG_INT0))
+    }
+
+    /// C: `XUFIXNUM`, src/lisp.h — the fixnum's bits as an unsigned word
+    /// (`-1` is 2**62 - 1).
+    pub const fn xufixnum(self) -> u64 {
+        self.0 >> INTTYPEBITS
     }
 
     /// C: `make_fixnum`, src/lisp.h: `((EMACS_UINT) n << INTTYPEBITS) + Lisp_Int0`.

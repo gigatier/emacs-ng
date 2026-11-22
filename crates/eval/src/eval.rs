@@ -1772,7 +1772,7 @@ fn f_letx(it: &mut Interp, args: LispObject) -> EvalResult {
     let varlist = it.heap.car(args);
     let r = (|| -> EvalResult {
         let mut tail = varlist;
-        let mut iter = crate::fns::TailIter::new(varlist);
+        let mut iter = lisp_core::TailIter::new(varlist);
         while let Some(t) = iter.step(&it.heap) {
             tail = t;
             let elt = it.heap.car(tail);

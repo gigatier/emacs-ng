@@ -87,6 +87,10 @@ fn f_purecopy(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
 /// `((TYPE SIZE USED FREE) ...)` with our arena counts; the sizes are
 /// our slot sizes, so the numbers are not comparable to C's.
 fn f_garbage_collect(it: &mut Interp, _a: &[LispObject]) -> EvalResult {
+    // C: if (garbage_collection_inhibited) return Qnil;
+    if it.gc_inhibited > 0 {
+        return Ok(Qnil);
+    }
     let stats = it.garbage_collect();
     let entries: [(&str, usize, usize, usize); 5] = [
         ("conses", 16, it.heap.live_conses(), stats.freed_conses),

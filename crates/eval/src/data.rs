@@ -1141,6 +1141,7 @@ impl Interp {
                 Vectorlike::Normal(_) => Qvector,
                 Vectorlike::Obarray(_) => Qobarray,
                 Vectorlike::Bignum(_) => Qbignum,
+                Vectorlike::HashTable(_) => Qhash_table,
                 Vectorlike::Subr(s) => {
                     if s.max_args == UNEVALLED {
                         Qspecial_form

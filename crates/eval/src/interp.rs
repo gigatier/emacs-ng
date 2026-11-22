@@ -150,6 +150,9 @@ pub struct Interp {
     roots: Vec<LispObject>,
     /// `REMACS_GC_STRESS`: collect at every safepoint.
     gc_stress: bool,
+    /// C: `garbage_collection_inhibited`, src/alloc.c — while positive,
+    /// safepoints do not collect (`inhibit_garbage_collection`).
+    pub(crate) gc_inhibited: u32,
     pub out: Output,
 }
 
@@ -177,12 +180,14 @@ impl Interp {
             lisp_eval_depth: 0,
             roots: Vec::new(),
             gc_stress,
+            gc_inhibited: 0,
             out: Output::Stdout(std::io::BufWriter::new(std::io::stdout())),
         };
         crate::errors::syms_of_errors(&mut it);
         crate::eval::syms_of_eval(&mut it);
         crate::data::syms_of_data(&mut it);
         crate::fns::syms_of_fns(&mut it);
+        crate::hash::syms_of_hash(&mut it);
         crate::floatfns::syms_of_floatfns(&mut it);
         crate::alloc::syms_of_alloc(&mut it);
         crate::printfns::syms_of_print(&mut it);
@@ -319,7 +324,7 @@ impl Interp {
 
     /// C: `maybe_gc`, src/lisp.h, at an evaluator safepoint.
     pub fn maybe_gc(&mut self) {
-        if self.gc_stress || self.heap.consing_until_gc < 0 {
+        if (self.gc_stress || self.heap.consing_until_gc < 0) && self.gc_inhibited == 0 {
             self.garbage_collect();
         }
     }
@@ -327,6 +332,10 @@ impl Interp {
     /// C: `garbage_collect`, src/alloc.c, with the evaluator's roots:
     /// `mark_specpdl`, the handler stack, and the explicit root stack.
     pub fn garbage_collect(&mut self) -> lisp_core::GcStats {
+        // C: garbage_collect returns at once while inhibited.
+        if self.gc_inhibited > 0 {
+            return lisp_core::GcStats::default();
+        }
         let mut extra: Vec<LispObject> =
             Vec::with_capacity(self.roots.len() + self.specpdl.len() * 2 + self.handlers.len() * 2);
         extra.extend_from_slice(&self.roots);

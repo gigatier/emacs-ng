@@ -23,6 +23,7 @@
 
 use crate::arena::Arena;
 use crate::cons::Cons;
+use crate::hashtable::Weakness;
 use crate::obarray::{INITIAL_OBARRAY_BITS, OBARRAY_MAX_BITS, Obarray};
 use crate::object::{LispObject, LispType, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM, SymbolIdx};
 use crate::string::LispString;
@@ -87,6 +88,10 @@ pub struct Heap {
     pub gc_cons_threshold: i64,
     /// C: `gcs_done`, src/alloc.c.
     pub gcs_done: usize,
+    /// C: `weak_hash_tables`, src/alloc.c — the weak tables found while
+    /// marking; their contents are marked/swept afterwards. Empty
+    /// outside a collection.
+    weak_tables: Vec<u32>,
 }
 
 impl Default for Heap {
@@ -111,6 +116,7 @@ impl Heap {
             consing_until_gc: GC_DEFAULT_THRESHOLD,
             gc_cons_threshold: GC_DEFAULT_THRESHOLD,
             gcs_done: 0,
+            weak_tables: Vec::new(),
         };
 
         // C: init_obarray_once — Vobarray = make_obarray (15).
@@ -159,7 +165,7 @@ impl Heap {
         heap
     }
 
-    fn account_alloc(&mut self, nbytes: usize) {
+    pub(crate) fn account_alloc(&mut self, nbytes: usize) {
         // C: every allocator does `consing_until_gc -= nbytes`.
         self.consing_until_gc -= nbytes as i64;
     }
@@ -989,7 +995,10 @@ impl Heap {
         worklist.push(self.initial_obarray);
         worklist.extend_from_slice(&self.roots);
         worklist.extend_from_slice(extra);
+        debug_assert!(self.weak_tables.is_empty());
         self.mark(worklist);
+        self.mark_and_sweep_weak_table_contents();
+        debug_assert!(self.weak_tables.is_empty());
 
         // --- Sweep.
         let stats = GcStats {
@@ -1031,7 +1040,11 @@ impl Heap {
                 }
 
                 LispType::Float => {
-                    self.floats.set_mark(obj.float_idx().0);
+                    // C: mark_object must cope with HASH_UNUSED_ENTRY_KEY,
+                    // which is float-tagged but not an object.
+                    if obj != LispObject::HASH_UNUSED_ENTRY_KEY {
+                        self.floats.set_mark(obj.float_idx().0);
+                    }
                 }
 
                 LispType::String => {
@@ -1086,6 +1099,23 @@ impl Heap {
                     let vidx = obj.vector_idx().0;
                     if !self.vectors.is_marked(vidx) {
                         self.vectors.set_mark(vidx);
+                        if let Vectorlike::HashTable(h) = self.vectors.get(vidx) {
+                            // C: PVEC_HASH_TABLE in process_mark_stack.
+                            worklist.push(h.test.name);
+                            worklist.push(h.test.user_hash_function);
+                            worklist.push(h.test.user_cmp_function);
+                            if h.weakness == Weakness::None {
+                                // The values pushed here may include
+                                // HASH_UNUSED_ENTRY_KEY, which the Float
+                                // case above copes with.
+                                worklist.extend_from_slice(&h.key_and_value);
+                            } else {
+                                // For weak tables, don't mark the contents
+                                // --- that's what makes it weak.
+                                self.weak_tables.push(vidx);
+                            }
+                            continue;
+                        }
                         // Push children one by one to keep borrows local.
                         let len = match self.vectors.get(vidx) {
                             Vectorlike::Normal(v)
@@ -1095,6 +1125,7 @@ impl Heap {
                             // C: PVEC_SUBR / PVEC_BIGNUM have no Lisp
                             // children to mark.
                             Vectorlike::Subr(_) | Vectorlike::Bignum(_) => 0,
+                            Vectorlike::HashTable(_) => unreachable!("handled above"),
                         };
                         for k in 0..len {
                             let child = match self.vectors.get(vidx) {
@@ -1104,7 +1135,9 @@ impl Heap {
                                 // C: PVEC_OBARRAY pushes every bucket;
                                 // fixnum-0 entries are no-ops when popped.
                                 Vectorlike::Obarray(o) => o.buckets[k],
-                                Vectorlike::Subr(_) | Vectorlike::Bignum(_) => {
+                                Vectorlike::Subr(_)
+                                | Vectorlike::Bignum(_)
+                                | Vectorlike::HashTable(_) => {
                                     unreachable!("no slots")
                                 }
                             };
@@ -1114,6 +1147,116 @@ impl Heap {
                 }
             }
         }
+    }
+
+    /// C: `survives_gc_p`, src/alloc.c — is OBJ already known to be live?
+    /// Subrs are static in C and always survive; here one surviving only
+    /// by that rule is marked by the caller so the sweep keeps it.
+    fn survives_gc_p(&self, obj: LispObject) -> bool {
+        match obj.xtype() {
+            LispType::Fixnum => true,
+            LispType::Symbol => self.symbols.is_marked(obj.symbol_idx().0),
+            LispType::String => self.strings.is_marked(obj.string_idx().0),
+            LispType::Vectorlike => {
+                self.vectors.is_marked(obj.vector_idx().0)
+                    || matches!(self.vectors.get(obj.vector_idx().0), Vectorlike::Subr(_))
+            }
+            LispType::Cons => self.conses.is_marked(obj.cons_idx().0),
+            LispType::Float => self.floats.is_marked(obj.float_idx().0),
+        }
+    }
+
+    /// Strictly "has the mark bit" (fixnums count as marked).
+    fn marked_p(&self, obj: LispObject) -> bool {
+        match obj.xtype() {
+            LispType::Fixnum => true,
+            LispType::Symbol => self.symbols.is_marked(obj.symbol_idx().0),
+            LispType::String => self.strings.is_marked(obj.string_idx().0),
+            LispType::Vectorlike => self.vectors.is_marked(obj.vector_idx().0),
+            LispType::Cons => self.conses.is_marked(obj.cons_idx().0),
+            LispType::Float => self.floats.is_marked(obj.float_idx().0),
+        }
+    }
+
+    /// C: `mark_and_sweep_weak_table_contents`, src/alloc.c.
+    fn mark_and_sweep_weak_table_contents(&mut self) {
+        // Mark all keys and values that are in use. Keep on marking until
+        // there is no more change. This is necessary for cases like
+        // value-weak table A containing an entry X -> Y, where Y is used
+        // in a key-weak table B, Z -> Y. If B comes after A in the list
+        // of weak tables, X -> Y might be removed from A, although when
+        // looking at B one finds that it shouldn't.
+        loop {
+            let mut marked = false;
+            for k in 0..self.weak_tables.len() {
+                let vidx = self.weak_tables[k];
+                marked |= self.sweep_weak_table(vidx, false);
+            }
+            if !marked {
+                break;
+            }
+        }
+        // Remove hash table entries that aren't used.
+        let tables = std::mem::take(&mut self.weak_tables);
+        for vidx in tables {
+            self.sweep_weak_table(vidx, true);
+        }
+    }
+
+    /// C: `sweep_weak_table`, src/fns.c. REMOVE_ENTRIES_P means remove
+    /// entries from the table that don't survive the current GC;
+    /// otherwise mark the entries that are in use. Returns whether
+    /// anything was marked.
+    fn sweep_weak_table(&mut self, vidx: u32, remove_entries_p: bool) -> bool {
+        let mut marked = false;
+        let mut to_mark: Vec<LispObject> = Vec::new();
+        let (n, weakness) = match self.vectors.get(vidx) {
+            Vectorlike::HashTable(h) => (h.index_size(), h.weakness),
+            _ => unreachable!("weak table list holds hash tables"),
+        };
+        for bucket in 0..n {
+            // Follow collision chain, removing entries that don't survive
+            // this garbage collection.
+            let mut prev: i32 = -1;
+            let mut i = match self.vectors.get(vidx) {
+                Vectorlike::HashTable(h) => h.index_at(bucket),
+                _ => unreachable!(),
+            };
+            while i >= 0 {
+                let (key, value, next) = match self.vectors.get(vidx) {
+                    Vectorlike::HashTable(h) => (h.key(i), h.value(i), h.next_at(i)),
+                    _ => unreachable!(),
+                };
+                let key_known_to_survive_p = self.survives_gc_p(key);
+                let value_known_to_survive_p = self.survives_gc_p(value);
+                let remove_p =
+                    !weakness.keep_entry_p(key_known_to_survive_p, value_known_to_survive_p);
+                if remove_entries_p {
+                    if remove_p {
+                        if let Vectorlike::HashTable(h) = self.vectors.get_mut(vidx) {
+                            h.remove_entry(bucket, prev, i);
+                        }
+                    } else {
+                        prev = i;
+                    }
+                } else if !remove_p {
+                    // Make sure key and value survive.
+                    if !self.marked_p(key) {
+                        to_mark.push(key);
+                        marked = true;
+                    }
+                    if !self.marked_p(value) {
+                        to_mark.push(value);
+                        marked = true;
+                    }
+                }
+                i = next;
+            }
+        }
+        if !to_mark.is_empty() {
+            self.mark(to_mark);
+        }
+        marked
     }
 
     // Live-object counts for tests and future `garbage-collect` stats.

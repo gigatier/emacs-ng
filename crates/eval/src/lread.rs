@@ -20,7 +20,73 @@ impl Interp {
                 self.xsignal1(Qinvalid_read_syntax, str)
             }
             ReadError::Error(s) => self.error(&s),
+            ReadError::Signal(symbol, data) => self.xsignal(symbol, data),
         }
+    }
+
+    /// Complete what the reader could not do without an evaluator: a
+    /// `#s(hash-table test USER ...)` literal's pairs were stored frozen
+    /// (see `HashTable::frozen`); insert them through the user test now,
+    /// so that no frozen table is ever visible to Lisp. C's reader calls
+    /// `Fputhash` directly, which runs the same Lisp functions at the same
+    /// point. Walks the freshly read object graph (cycles via `#N=` are
+    /// handled by the visited set); OBJ is rooted during the walk.
+    pub fn thaw_read_object(&mut self, obj: LispObject) -> Result<(), Unwind> {
+        // Fast exit: a form with no vectorlike in it cannot hold a table.
+        if obj.is_fixnum() || obj.is_symbol() || obj.is_float() {
+            return Ok(());
+        }
+        self.push_root(obj);
+        let r = self.thaw_read_object_1(obj);
+        self.pop_root();
+        r
+    }
+
+    fn thaw_read_object_1(&mut self, obj: LispObject) -> Result<(), Unwind> {
+        let mut seen: std::collections::HashSet<LispObject> = std::collections::HashSet::new();
+        let mut stack = vec![obj];
+        while let Some(o) = stack.pop() {
+            match o.xtype() {
+                LispType::Cons => {
+                    if !seen.insert(o) {
+                        continue;
+                    }
+                    stack.push(self.heap.cdr(o));
+                    stack.push(self.heap.car(o));
+                }
+                LispType::String => {
+                    if !seen.insert(o) {
+                        continue;
+                    }
+                    for &(_, _, plist) in self.heap.string(o).intervals() {
+                        stack.push(plist);
+                    }
+                }
+                LispType::Vectorlike => {
+                    if !seen.insert(o) {
+                        continue;
+                    }
+                    if let Some(n) = self.heap.pvsize(o) {
+                        for i in 0..n {
+                            stack.push(self.heap.vector_ref(o, i));
+                        }
+                    } else if self.heap.hash_table(o).is_some() {
+                        // Thaw first (check_hash_table does it), then
+                        // walk the entries for nested tables.
+                        self.check_hash_table(o)?;
+                        let h = self.heap.hash_table(o).unwrap();
+                        for i in 0..h.size() {
+                            if h.entry_used(i) {
+                                stack.push(h.key(i as HashIdx));
+                                stack.push(h.value(i as HashIdx));
+                            }
+                        }
+                    }
+                }
+                LispType::Fixnum | LispType::Symbol | LispType::Float => {}
+            }
+        }
+        Ok(())
     }
 
     /// C: `Fread_from_string` — read one form from STRING starting at
@@ -44,6 +110,7 @@ impl Interp {
         let r = reader::read_from_string(&mut self.heap, &src);
         match r {
             Ok((obj, consumed_bytes)) => {
+                self.thaw_read_object(obj)?;
                 let consumed_chars =
                     internal_prefix_chars(&src.as_bytes()[..consumed_bytes], &bytes);
                 let idx = LispObject::from_fixnum((s + consumed_chars) as i64);
@@ -121,6 +188,7 @@ impl Interp {
                     Ok(None) => break,
                     Ok(Some((form, new_pos))) => {
                         pos = new_pos;
+                        self.thaw_read_object(form)?;
                         self.eval_sub(form)?;
                     }
                     Err(e) => return Err(self.read_error_to_unwind(e)),

@@ -2,19 +2,27 @@
 
 ## Current status
 
-**Phase 2 (evaluator) — in progress; core + numbers slices green
-(2026-11-21).** `crates/eval` evaluates Elisp: `eval_sub`,
+**Phase 2 (evaluator) — in progress; core, numbers and hash-table
+slices green (2026-11-21).** `crates/eval` evaluates Elisp: `eval_sub`,
 funcall/apply, interpreted closures, dynamic + lexical binding, the
 specpdl, catch/throw, condition-case, handler-bind, signals with C's
 handler search, all of eval.c's special forms, data.c with full
 bignum/float arithmetic, all of floatfns.c, the list/plist/equality/
-mapping core of fns.c, and the alloc.c/print.c/lread.c primitives a
-REPL needs. The golden corpus (`tests/golden/*.el`, 7 files, 816
-forms incl. error cases) is **byte-identical** to the 30.2 oracle, also
-under GC stress (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones
-previously reached (Phase 1: 106/106 corpus files byte-identical).
-Next Phase 2 slices, in order: hash tables (fns.c) + `#s(hash-table …)`
-(the gate for loading byte-run.el); rest of fns.c (string ops, base64,
+mapping core of fns.c plus its hash tables (C's exact layout, weak
+tables swept by the GC, `#s(hash-table …)` read/print), and the
+alloc.c/print.c/lread.c primitives a REPL needs. The golden corpus
+(`tests/golden/*.el`, 8 files, 960 forms incl. error cases) is
+**byte-identical** to the 30.2 oracle, also under GC stress
+(`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
+reached (Phase 1: 106/106 corpus files byte-identical).
+Size check (2026-11-21): 31.8K lines of Rust against the 40.6K lines
+of C in scope for Phases 0–2 (lisp.h, alloc.c, lread.c, print.c,
+eval.c, data.c, fns.c, floatfns.c, bignum.c); the whole C core is
+559K lines. DEFUN coverage by C file: eval.c 38/50, data.c 103/120,
+fns.c 94/107, floatfns.c 25/25, alloc.c 11/22, print.c 6/11,
+lread.c 9/20, character.c 4/10 — the gaps are listed under "Deferred"
+below with the reason for each.
+Next Phase 2 slices, in order: rest of fns.c (string ops, base64,
 secure-hash); `format`/`format-message` (editfns.c, needed by subr.el);
 then the stretch goal — `load` byte-run.el, backquote.el, subr.el and
 run the corpus with `defun`/`defmacro`/`lambda` available.
@@ -114,7 +122,10 @@ doublings, interleaved uninterns):
 
 ### Deferred within Phase 0 (intentional, with rationale)
 
-- Weak refs, finalizers — explicitly later per CLAUDE.md.
+- Finalizers — explicitly later per CLAUDE.md. (Weak hash tables
+  landed with Phase 2: `mark_and_sweep_weak_table_contents` /
+  `sweep_weak_table` ported in `heap.rs`, fixpoint over all weak
+  tables, then entry removal; `survives_gc_p` per type.)
 - Bool-vectors, records, char-tables read syntax objects — with Phase 1
   reader needs.
 - `parse_str_as_multibyte` for arbitrary bytes (character.c) — first
@@ -222,7 +233,8 @@ doublings, interleaved uninterns):
 
 ### Deferred within Phase 1 (corpus-free; explicit errors)
 
-- `#s(...)` records & hash-table literals (need record/hash types).
+- ~~`#s(...)` records & hash-table literals~~ — done in Phase 2
+  (`record_from_list`, `hash_table_from_plist`).
 - `#^[...]` char-tables, `#&N` bool-vectors, `#[...]` byte-code objects.
 - `#@N` lazy doc strings (.elc only) and `load`-time machinery.
 - `\N{CHARACTER NAME}` (needs the Unicode name table; `\N{U+HEX}` works).
@@ -375,7 +387,26 @@ doublings, interleaved uninterns):
 - [x] `get put plist-get plist-put plist-member` (PREDICATE forms,
       `overriding-plist-environment`, `plistp` errors)
 - [x] `eql equal equal-including-properties` (`internal_equal` with
-      depth-10 cycle table, depth-200 error)
+      depth-10 cycle table, depth-200 error); the walk itself is
+      `Heap::internal_equal` in lisp-core (`equal.rs`) so the reader
+      can build `equal`-keyed table literals; `intervals_equal_1` with
+      `use_equal` for `compare_string_intervals`
+- [x] Hash tables (`hashtable.rs` in lisp-core + `hash.rs` in eval):
+      `make-hash-table` (keyword parsing in C's check order, obsolete
+      `:rehash-*` accepted, `DEFAULT_HASH_SIZE` 0), `gethash puthash
+      remhash clrhash maphash` (`DOHASH_SAFE` re-reads the size),
+      `hash-table-count/-size/-test/-weakness/-rehash-size/
+      -rehash-threshold/-p`, `copy-hash-table`,
+      `define-hash-table-test` + user tests via
+      `hash_table_user_defined_call` (table immutable and GC inhibited
+      during the call → "hash table test modifies table"),
+      `sxhash-eq/-eql/-equal/-equal-including-properties`,
+      `internal--hash-table-histogram/-buckets/-index-size`. Layout is
+      C's: `index` (2**index_bits), `hash`, `next`, `key_and_value`,
+      free list, `HASH_UNUSED_ENTRY_KEY`; growth 0→6, ×4 up to 64 then
+      ×2; `knuth_hash` bucket selection; the `sxhash_*` family
+      including the pseudovector header bits for records/closures and
+      `SXHASH_REDUCE`/`make_ufixnum` (negative results like C)
 - [x] `mapcar mapc mapcan mapconcat` (length-bounded list walk)
 - [x] `string-equal string-lessp string-bytes`
 - [x] `sort` — Emacs 30 keyword API (`:key :lessp :reverse :in-place`)
@@ -407,16 +438,26 @@ doublings, interleaved uninterns):
 ### Differential coverage
 
 - `crates/eval/tests/golden.rs`: every `tests/golden/*.el` through
-  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 7/7 files
+  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 8/8 files
   identical (special-forms 108 forms, functions 162, data 140, fns 164,
-  printing 69, bignum 95, floatfns 78).
+  printing 69, bignum 99, floatfns 78, hash 140).
 - GC stress (`REMACS_GC_STRESS=1`) over the same corpus: identical.
+- Emacs's own ERT suites (`emacs/test/src/*-tests.el`: fns 742
+  `should` forms, data 241, lread 145, print 109, floatfns 65, eval 60)
+  need ERT and subr.el, which cannot load yet. Cases that use only C
+  primitives are mined into the corpus by hand (so far:
+  `test-nthcdr-circular`, `test-bignum-hash`, `test-sxhash-equal`,
+  `fns--define-hash-table-test`,
+  `test-hash-function-that-mutates-hash-table`); the suites run as-is
+  once the bootstrap files load.
+- lisp-core unit tests (`heap_gc.rs`): weak-table semantics for every
+  weakness kind, the fixpoint across tables, free-list reuse of swept
+  slots.
 
 ### Deferred within Phase 2 (next slices)
 
-- Hash tables (fns.c `make-hash-table` … `define-hash-table-test`,
-  `sxhash-*`) and `#s(hash-table …)` read syntax; `internal_equal`'s
-  cycle table is a Rust map until then.
+- `internal_equal`'s depth-10 cycle table is a Rust `HashMap` (eq-keyed
+  like C's table; not Lisp-visible).
 - fns.c remainder: `string-to-multibyte` family, `compare-strings`,
   `string-version-lessp`, `string-distance`, `string-search`,
   `base64-*`, `secure-hash`/`md5`, `clear-string`, `locale-info`,
@@ -442,6 +483,19 @@ doublings, interleaved uninterns):
   straight quotes; a full Emacs curves them via `substitute-command-keys`
   (help.el). Our `print_error_message` calls it when it is fboundp.
 - `(garbage-collect)` numbers and `random` sequences differ by nature.
+- `XHASH` is an address in C and an arena handle here, so `sxhash-eq`
+  of a heap object, `sxhash-equal` of a symbol (or of anything
+  containing one), and the bucket layout of `eq` tables keyed by heap
+  objects differ from a given Emacs run — as they differ between two
+  Emacs runs. Fixnums, floats, bignums, strings and structures of
+  those hash identically (corpus-pinned).
+- A `#s(hash-table test USER …)` literal: C's reader calls the user
+  hash function while reading. Our reader has no evaluator, so the
+  pairs are stored unhashed (`HashTable::frozen`) and the evaluator
+  inserts them through the user test right after `read` returns
+  (`thaw_read_object`) — same functions, same point in time. Only the
+  reader crate's own tests can observe a frozen table (printed as its
+  raw pairs).
 
 ## Conventions log
 

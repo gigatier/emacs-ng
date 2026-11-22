@@ -13,8 +13,9 @@ use lisp_core::character::{
     multibyte_chars_in_text, str_as_unibyte, string_char_and_length,
 };
 use lisp_core::{
-    Heap, LispObject, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM, Qbackquote, Qcomma, Qcomma_at,
-    Qfunction, Qhash_table, Qnil, Qquote,
+    Heap, LispObject, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM, QCpurecopy, QCsize, QCtest,
+    QCweakness, Qbackquote, Qcircular_list, Qcomma, Qcomma_at, Qdata, Qerror, Qfunction,
+    Qhash_table, Qlistp, Qnil, Qpurecopy, Qquote, Qsymbolp, Qtest, Qweakness, Qwrong_type_argument,
 };
 
 /// C: `enum Lisp_Closure` slot indices, src/lisp.h.
@@ -35,6 +36,10 @@ pub enum ReadError {
     InvalidSyntax(String),
     /// C: `error (...)` inside the reader (bad escapes etc.).
     Error(String),
+    /// C: an `xsignal (SYMBOL, DATA)` raised by a primitive the reader
+    /// calls (`Fmake_hash_table`, `list_length`, ...): the error symbol
+    /// and its data list, already built on the heap.
+    Signal(LispObject, LispObject),
 }
 
 impl std::fmt::Display for ReadError {
@@ -43,6 +48,7 @@ impl std::fmt::Display for ReadError {
             ReadError::EndOfFile => write!(f, "end-of-file"),
             ReadError::InvalidSyntax(s) => write!(f, "invalid-read-syntax: {s}"),
             ReadError::Error(s) => write!(f, "error: {s}"),
+            ReadError::Signal(sym, data) => write!(f, "signal: {sym:?} {data:?}"),
         }
     }
 }
@@ -549,21 +555,137 @@ impl<'h, 's> Reader<'h, 's> {
 
     /// C: the `RE_record` case of `read0` + `record_from_list`,
     /// src/lread.c (ELEMS already in source order). `#s(hash-table ...)`
-    /// goes to `hash_table_from_plist`, which needs the hash-table object
-    /// type (later Phase 2 slice); everything else is a record whose slot
-    /// 0 is the type.
+    /// goes to `hash_table_from_plist`; everything else is a record whose
+    /// slot 0 is the type.
     fn record_from_list(&mut self, elems: &[LispObject]) -> RResult<LispObject> {
         let Some(&first) = elems.first() else {
             return invalid_syntax("#s");
         };
         if first == Qhash_table {
-            return Err(ReadError::Error(
-                "#s(hash-table ...) literals need the hash-table object type (Phase 2, fns.c \
-                 slice); see PROGRESS.md"
-                    .into(),
-            ));
+            let plist = self.heap.list(&elems[1..]);
+            return self.hash_table_from_plist(plist);
         }
         Ok(self.heap.make_record(elems.to_vec()))
+    }
+
+    /// C: `hash_table_from_plist`, src/lread.c — build the table a
+    /// `#s(hash-table test T weakness W purecopy P data (K V ...))`
+    /// literal denotes, through `Fmake_hash_table` and `Fputhash`.
+    ///
+    /// Standard tests are hashed here; a user-defined test needs Lisp, so
+    /// its pairs are stored frozen and the evaluator inserts them on the
+    /// table's first use (C's reader calls the Lisp functions directly).
+    fn hash_table_from_plist(&mut self, plist: LispObject) -> RResult<LispObject> {
+        let mut params: Vec<LispObject> = Vec::with_capacity(8);
+        for (name, keyword) in [
+            (Qtest, QCtest),
+            (Qweakness, QCweakness),
+            (Qpurecopy, QCpurecopy),
+        ] {
+            let val = self.heap.plist_get(plist, name);
+            if !val.is_nil() {
+                params.push(keyword);
+                params.push(val);
+            }
+        }
+        let data = self.heap.plist_get(plist, Qdata);
+        if !(data.is_nil() || data.is_cons()) {
+            return Err(ReadError::Error("Hash table data is not a list".into()));
+        }
+        // C: list_length (data) — CHECK_LIST_END on a dotted tail,
+        // circular-list on a cycle.
+        let mut it = lisp_core::TailIter::new(data);
+        let mut data_len = 0usize;
+        while it.step(&self.heap).is_some() {
+            data_len += 1;
+        }
+        if it.cycle {
+            let d = self.heap.list(&[it.tail]);
+            return Err(ReadError::Signal(Qcircular_list, d));
+        }
+        if !it.tail.is_nil() {
+            let d = self.heap.list(&[Qlistp, it.tail]);
+            return Err(ReadError::Signal(Qwrong_type_argument, d));
+        }
+        if data_len & 1 != 0 {
+            return Err(ReadError::Error("Hash table data length is odd".into()));
+        }
+        params.push(QCsize);
+        params.push(LispObject::from_fixnum((data_len / 2) as i64));
+
+        // Now use params to make a new hash table and fill it.
+        let parser = lisp_core::HashTableArgParser::new(&params);
+        let test_name = parser.test();
+        let test = match lisp_core::HashTableTest::std_from_name(test_name) {
+            Some(t) => t,
+            None => match self.heap.get_hash_table_user_test(test_name) {
+                Ok(t) => t,
+                Err(e) => return Err(self.hash_table_arg_error(e)),
+            },
+        };
+        let table = match parser.finish(&params, test) {
+            Ok(t) => t,
+            Err(e) => return Err(self.hash_table_arg_error(e)),
+        };
+        let std = table.test.std.is_some();
+        let ht = self.heap.make_hash_table(table);
+
+        let mut data = data;
+        while !data.is_nil() {
+            let key = self.heap.car(data);
+            data = self.heap.cdr(data);
+            let val = self.heap.car(data);
+            data = self.heap.cdr(data);
+            let r = if std {
+                self.heap.hash_put_std(ht, key, val)
+            } else {
+                self.heap.hash_table_mut(ht).unwrap().put_frozen(key, val)
+            };
+            if let Err(e) = r {
+                return Err(self.hash_table_error(e));
+            }
+        }
+        Ok(ht)
+    }
+
+    /// C: the `signal_error` / `error` / `CHECK_SYMBOL` exits of
+    /// `Fmake_hash_table`, as reader errors.
+    fn hash_table_arg_error(&mut self, e: lisp_core::HashTableArgError) -> ReadError {
+        use lisp_core::HashTableArgError as E;
+        match e {
+            E::TestNotSymbol(x) => {
+                let d = self.heap.list(&[Qsymbolp, x]);
+                ReadError::Signal(Qwrong_type_argument, d)
+            }
+            E::TooLarge => ReadError::Error("Hash table too large".into()),
+            other => {
+                let (msg, arg) = other.message();
+                let arg = arg.unwrap_or(Qnil);
+                // C: signal_error wraps a non-list ARG in a list.
+                let tail = if self.heap.proper_list_length(arg).is_some() {
+                    arg
+                } else {
+                    self.heap.list(&[arg])
+                };
+                let s = self.heap.make_string(msg);
+                let d = self.heap.cons(s, tail);
+                ReadError::Signal(Qerror, d)
+            }
+        }
+    }
+
+    /// The error exits of the table mechanics, as reader errors.
+    fn hash_table_error(&mut self, e: lisp_core::HashTableError) -> ReadError {
+        match e {
+            lisp_core::HashTableError::TooLarge => ReadError::Error("Hash table too large".into()),
+            lisp_core::HashTableError::Equal(lisp_core::EqualError::StackOverflow) => {
+                ReadError::Error("Stack overflow in equal".into())
+            }
+            lisp_core::HashTableError::Equal(lisp_core::EqualError::CircularList(tail)) => {
+                let d = self.heap.list(&[tail]);
+                ReadError::Signal(Qcircular_list, d)
+            }
+        }
     }
 
     /// C: `bytecode_from_rev_list`, src/lread.c (ELEMS already in source

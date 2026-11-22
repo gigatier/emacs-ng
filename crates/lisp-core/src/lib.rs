@@ -21,22 +21,35 @@
 mod arena;
 pub mod character;
 mod cons;
+mod equal;
+mod hashtable;
 mod heap;
 mod obarray;
 mod object;
 mod string;
+mod sxhash;
 mod symbol;
+mod tail;
 mod vector;
 
 pub use cons::Cons;
+pub use equal::{EqualError, EqualKind, EqualTable};
+pub use hashtable::{
+    HashHash, HashIdx, HashTable, HashTableArgError, HashTableArgParser, HashTableError,
+    HashTableTest, StdTest, Weakness,
+};
 pub use heap::{GC_DEFAULT_THRESHOLD, GcStats, Heap, ObLookup};
-pub use obarray::{OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BITS, Obarray};
+pub use obarray::{
+    OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BITS, Obarray, reduce_emacs_uint_to_hash_hash, sxhash_combine,
+};
 pub use object::{
     FIXNUM_BITS, GCTYPEBITS, INTTYPEBITS, LispObject, LispType, MOST_NEGATIVE_FIXNUM,
     MOST_POSITIVE_FIXNUM,
 };
 pub use string::LispString;
+pub use sxhash::{reduce_emacs_uint_to_fixnum, sxhash_reduce};
 pub use symbol::*;
+pub use tail::TailIter;
 pub use vector::{MANY, Subr, UNEVALLED, Vectorlike};
 
 /// The arbitrary-precision integer type behind bignums (pure Rust; C

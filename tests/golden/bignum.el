@@ -111,3 +111,9 @@
 (read "123456789012345678901234567890")
 (car (read-from-string "(1 . 123456789012345678901234567890)"))
 (let ((bn-s (prin1-to-string (expt 2 100)))) (list bn-s (equal (read bn-s) (expt 2 100))))
+;; test/src/fns-tests.el test-nthcdr-circular, adapted (no dolist/last): a
+;; bignum N on a cyclic list goes through the modular fix-up.
+(mapcar #'(lambda (len) (let ((cycle (make-list len nil))) (let ((c cycle)) (while (cdr c) (setq c (cdr c))) (setcdr c cycle)) (mapcar #'(lambda (n) (let ((a (nthcdr n cycle)) (b (if (<= n 0) cycle (nthcdr (mod n len) cycle)))) (list (eq a b) (logb n) len))) (list (1- most-negative-fixnum) most-negative-fixnum -1 0 1 (1- len) len (1+ len) most-positive-fixnum (1+ most-positive-fixnum) (* 2 most-positive-fixnum) (* most-positive-fixnum most-positive-fixnum) (ash 1 12345))))) '(1 2 5 37 120 997 1024))
+(list (nthcdr 0 'x) (nthcdr 1 '(x . y)) (nthcdr 2 '(x y . z)) (nthcdr (expt 2 100) nil) (nthcdr (expt 2 100) '(1 2 3)) (nthcdr (- (expt 2 100)) '(1 2 3)) (nth (expt 2 100) '(1 2)) (nth (- (expt 2 100)) '(1 2)) (elt '(1 2) (expt 2 100)))
+(condition-case e (nthcdr (expt 2 100) '(1 2 . 3)) (error e))
+(condition-case e (nthcdr 1.0 '(1 2)) (error e))

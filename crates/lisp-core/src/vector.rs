@@ -5,6 +5,7 @@
 //! Variants are added as their phases arrive (bool-vectors, char-tables,
 //! hash tables, buffers, ...).
 
+use crate::hashtable::HashTable;
 use crate::obarray::Obarray;
 use crate::object::LispObject;
 
@@ -54,6 +55,8 @@ pub enum Vectorlike {
     /// outside fixnum range. Invariant (C: `make_integer_mpz`): a bignum's
     /// value never fits a fixnum.
     Bignum(num_bigint::BigInt),
+    /// C: `PVEC_HASH_TABLE` (`struct Lisp_Hash_Table`, src/lisp.h).
+    HashTable(Box<HashTable>),
 }
 
 impl Default for Vectorlike {
@@ -69,14 +72,20 @@ impl Vectorlike {
     pub fn slots(&self) -> Option<&[LispObject]> {
         match self {
             Vectorlike::Normal(v) | Vectorlike::Closure(v) | Vectorlike::Record(v) => Some(v),
-            Vectorlike::Obarray(_) | Vectorlike::Subr(_) | Vectorlike::Bignum(_) => None,
+            Vectorlike::Obarray(_)
+            | Vectorlike::Subr(_)
+            | Vectorlike::Bignum(_)
+            | Vectorlike::HashTable(_) => None,
         }
     }
 
     pub fn slots_mut(&mut self) -> Option<&mut [LispObject]> {
         match self {
             Vectorlike::Normal(v) | Vectorlike::Closure(v) | Vectorlike::Record(v) => Some(v),
-            Vectorlike::Obarray(_) | Vectorlike::Subr(_) | Vectorlike::Bignum(_) => None,
+            Vectorlike::Obarray(_)
+            | Vectorlike::Subr(_)
+            | Vectorlike::Bignum(_)
+            | Vectorlike::HashTable(_) => None,
         }
     }
 }

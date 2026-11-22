@@ -153,7 +153,7 @@ impl Interp {
         } else {
             sep = None;
         }
-        let mut it = crate::fns::TailIter::new(tail);
+        let mut it = lisp_core::TailIter::new(tail);
         while let Some(t) = it.step(&self.heap) {
             if let Some(s) = sep {
                 out.extend_from_slice(s.as_bytes());

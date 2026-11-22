@@ -138,6 +138,12 @@ fn golden(it: &mut Interp, file: &str) -> i32 {
             Ok(None) => break,
             Ok(Some((form, new_pos))) => {
                 pos = new_pos;
+                // C: the reader itself ran Fputhash for user-test tables;
+                // ours defers that to here (still inside `read`, outside
+                // the driver's condition-case).
+                if let Err(u) = it.thaw_read_object(form) {
+                    return report_uncaught(it, u);
+                }
                 form
             }
             Err(reader::ReadError::EndOfFile) => break,

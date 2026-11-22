@@ -276,3 +276,139 @@ fn stale_next_chain_keeps_successors_alive_like_c() {
         "both collected once truly unreachable"
     );
 }
+
+// ---------------------------------------------------------------------
+// Weak hash tables. C: sweep_weak_table (src/fns.c) and
+// mark_and_sweep_weak_table_contents (src/alloc.c).
+// ---------------------------------------------------------------------
+
+fn weak_table(heap: &mut Heap, weakness: lisp_core::Weakness) -> LispObject {
+    let t = lisp_core::HashTable::new(lisp_core::HashTableTest::EQ, 0, weakness, false).unwrap();
+    let ht = heap.make_hash_table(t);
+    heap.push_root(ht);
+    ht
+}
+
+fn count(heap: &Heap, ht: LispObject) -> i32 {
+    heap.hash_table(ht).unwrap().count
+}
+
+#[test]
+fn strong_table_keeps_its_entries_alive() {
+    let mut heap = Heap::new();
+    let ht = weak_table(&mut heap, lisp_core::Weakness::None);
+    let k = heap.cons(Qnil, Qnil);
+    let v = heap.cons(Qt, Qt);
+    heap.hash_put_std(ht, k, v).unwrap();
+    let stats = heap.garbage_collect();
+    assert_eq!(stats.freed_conses, 0);
+    assert_eq!(count(&heap, ht), 1);
+    assert_eq!(heap.car(v), Qt);
+}
+
+#[test]
+fn key_weak_entry_dies_with_its_key() {
+    let mut heap = Heap::new();
+    let ht = weak_table(&mut heap, lisp_core::Weakness::Key);
+    let dead_key = heap.cons(Qnil, Qnil);
+    let live_key = heap.cons(Qt, Qnil);
+    heap.push_root(live_key);
+    heap.hash_put_std(ht, dead_key, LispObject::from_fixnum(1))
+        .unwrap();
+    heap.hash_put_std(ht, live_key, LispObject::from_fixnum(2))
+        .unwrap();
+    assert_eq!(count(&heap, ht), 2);
+    let stats = heap.garbage_collect();
+    assert_eq!(stats.freed_conses, 1, "only the unreferenced key is swept");
+    assert_eq!(count(&heap, ht), 1);
+    let hash = heap.std_hash(lisp_core::StdTest::Eq, live_key);
+    let i = heap.hash_lookup_std(ht, live_key, hash).unwrap().unwrap();
+    assert_eq!(
+        heap.hash_table(ht).unwrap().value(i),
+        LispObject::from_fixnum(2)
+    );
+    // A fixnum key always survives (C: survives_gc_p of a fixnum).
+    heap.hash_put_std(ht, LispObject::from_fixnum(7), Qt)
+        .unwrap();
+    heap.garbage_collect();
+    assert_eq!(count(&heap, ht), 2);
+}
+
+#[test]
+fn value_weak_entry_keeps_its_key_while_the_value_lives() {
+    let mut heap = Heap::new();
+    let ht = weak_table(&mut heap, lisp_core::Weakness::Value);
+    let key = heap.cons(Qnil, Qnil); // referenced only by the table
+    let value = heap.cons(Qt, Qt);
+    heap.push_root(value);
+    heap.hash_put_std(ht, key, value).unwrap();
+    let dead_value = heap.cons(Qnil, Qt);
+    let other_key = LispObject::from_fixnum(9);
+    heap.hash_put_std(ht, other_key, dead_value).unwrap();
+    let stats = heap.garbage_collect();
+    // The strong value keeps its entry, and the sweep marks the key.
+    assert_eq!(stats.freed_conses, 1);
+    assert_eq!(count(&heap, ht), 1);
+    assert_eq!(heap.car(key), Qnil);
+}
+
+#[test]
+fn key_and_value_vs_key_or_value() {
+    let mut heap = Heap::new();
+    let both = weak_table(&mut heap, lisp_core::Weakness::KeyAndValue);
+    let either = weak_table(&mut heap, lisp_core::Weakness::KeyOrValue);
+    let strong = heap.cons(Qt, Qt);
+    heap.push_root(strong);
+    let weak1 = heap.cons(Qnil, Qnil);
+    let weak2 = heap.cons(Qnil, Qnil);
+    heap.hash_put_std(both, strong, weak1).unwrap();
+    heap.hash_put_std(either, weak2, strong).unwrap();
+    heap.garbage_collect();
+    assert_eq!(count(&heap, both), 0, "key-and-value needs both strong");
+    assert_eq!(count(&heap, either), 1, "key-or-value needs one strong");
+}
+
+#[test]
+fn weak_tables_are_swept_to_a_fixpoint() {
+    // C's comment case: value-weak A holds X -> Y; key-weak B holds
+    // Z -> Y with Z strong. B keeps Y alive, so A must keep X -> Y even
+    // though A is examined first.
+    let mut heap = Heap::new();
+    let a = weak_table(&mut heap, lisp_core::Weakness::Value);
+    let b = weak_table(&mut heap, lisp_core::Weakness::Key);
+    let x = heap.cons(Qnil, Qnil);
+    let y = heap.cons(Qt, Qnil);
+    let z = heap.cons(Qt, Qt);
+    heap.push_root(z);
+    heap.hash_put_std(a, x, y).unwrap();
+    heap.hash_put_std(b, z, y).unwrap();
+    let stats = heap.garbage_collect();
+    assert_eq!(stats.freed_conses, 0);
+    assert_eq!(count(&heap, a), 1);
+    assert_eq!(count(&heap, b), 1);
+    // Drop Z: B's entry goes, then nothing keeps Y, then A's entry goes.
+    heap.pop_root();
+    heap.garbage_collect();
+    assert_eq!(count(&heap, a), 0);
+    assert_eq!(count(&heap, b), 0);
+}
+
+#[test]
+fn swept_slots_return_to_the_free_list() {
+    let mut heap = Heap::new();
+    let ht = weak_table(&mut heap, lisp_core::Weakness::Key);
+    for _ in 0..6 {
+        let k = heap.cons(Qnil, Qnil);
+        heap.hash_put_std(ht, k, Qt).unwrap();
+    }
+    assert_eq!(heap.hash_table(ht).unwrap().size(), 6);
+    heap.garbage_collect();
+    assert_eq!(count(&heap, ht), 0);
+    // Six more fit without growing: the swept slots were freed.
+    for i in 0..6 {
+        heap.hash_put_std(ht, LispObject::from_fixnum(i), Qt)
+            .unwrap();
+    }
+    assert_eq!(heap.hash_table(ht).unwrap().size(), 6);
+    assert_eq!(count(&heap, ht), 6);
+}
