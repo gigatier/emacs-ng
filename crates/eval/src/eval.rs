@@ -116,7 +116,7 @@ impl Interp {
                         // Evaluate the arguments into the frame (keeping
                         // them rooted), then pad to max_args with nil for
                         // fixed-arity subrs (C: argvals[] is nil-filled).
-                        self.set_backtrace_args(frame, Vec::with_capacity(numargs));
+                        self.begin_backtrace_args(frame, numargs);
                         let mut args_left = original_args;
                         while args_left.is_cons() {
                             let arg = self.heap.car(args_left);
@@ -124,7 +124,7 @@ impl Interp {
                             let v = self.eval_sub(arg)?;
                             self.backtrace_push_arg(frame, v);
                         }
-                        let mut args = self.backtrace_args(frame);
+                        let mut args = self.commit_backtrace_args(frame);
                         if subr.max_args >= 0 {
                             args.resize(subr.max_args as usize, Qnil);
                         }
@@ -188,7 +188,7 @@ impl Interp {
     /// list) into FRAME and apply FUN.
     fn apply_lambda(&mut self, fun: LispObject, args: LispObject, frame: usize) -> EvalResult {
         let numargs = self.list_length(args)?;
-        self.set_backtrace_args(frame, Vec::with_capacity(numargs));
+        self.begin_backtrace_args(frame, numargs);
         let mut args_left = args;
         while args_left.is_cons() {
             let arg = self.heap.car(args_left);
@@ -196,7 +196,7 @@ impl Interp {
             let v = self.eval_sub(arg)?;
             self.backtrace_push_arg(frame, v);
         }
-        let arg_vector = self.backtrace_args(frame);
+        let arg_vector = self.commit_backtrace_args(frame);
         self.funcall_lambda(fun, &arg_vector)
     }
 

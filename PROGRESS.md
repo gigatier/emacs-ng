@@ -13,7 +13,7 @@ layout and weak tables swept by the GC, the string family, base64,
 md5/sha), editfns.c's `format`/`format-message`/`message`/`propertize`
 (`styled_format` ported in full, over a C-`printf` emulation), and the
 alloc.c/print.c/lread.c primitives a REPL needs. The golden corpus
-(`tests/golden/*.el`, 10 files, 1136 forms incl. error cases) is
+(`tests/golden/*.el`, 11 files, 1230 forms incl. error cases) is
 **byte-identical** to the 30.2 oracle, also under GC stress
 (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
 reached (Phase 1: 106/106 corpus files byte-identical).
@@ -22,8 +22,8 @@ Size check (2026-11-21): 21.6K lines of Rust (lisp-core 5.6K, reader
 against the 40.6K lines of C in scope for Phases 0–2 (lisp.h, alloc.c,
 lread.c, print.c, eval.c, data.c, fns.c, floatfns.c, bignum.c); the
 whole C core is 559K lines. (Figures of 31.8K–39.3K reported earlier
-the same day were wrong: the shell glob used counted every file twice.) DEFUN coverage by C file (325 subrs defined; counted by
-name against the C `DEFUN`s): eval.c 44/50, data.c 103/120,
+the same day were wrong: the shell glob used counted every file twice.) DEFUN coverage by C file (331 subrs defined; counted by
+name against the C `DEFUN`s): eval.c 50/50, data.c 103/120,
 fns.c 98/107, floatfns.c 25/25, alloc.c 15/22, print.c 9/11,
 lread.c 12/20, character.c 7/10, editfns.c 11/80 (the rest is
 buffer positions and text), doc.c 1/6 — every gap is listed under
@@ -37,9 +37,8 @@ and `defmacro` work. `subr.el` stops on keymap construction
 `make-variable-buffer-local`, `format-message`, and the variables
 `system-type`, `emacs-version`, `minibuffer-local-map` — nothing else
 in its load path is missing (measured by stubbing those and reloading).
-Next Phase 2 slices, in order: eval.c's `backtrace-*` family
-(debug-early.el is the first file loadup loads); bool-vectors (alloc.c
-+ data.c + the `#&` read syntax). Then Phase 3, whose char-tables and
+Next Phase 2 slice: bool-vectors (alloc.c + data.c + the `#&` read
+syntax). Then Phase 3, whose char-tables and
 buffer-locals (with a minimal keymap-construction subset of keymap.c)
 are what `subr.el` needs.
 
@@ -333,6 +332,18 @@ doublings, interleaved uninterns):
       `inhibit-quit`, `debug-*`, `debugger`, `internal-interpreter-
       environment` uninterned, `internal-make-interpreted-closure-
       function`, …)
+- [x] Backtrace family (`backtrace.rs`): `backtrace-frame--internal`,
+      `mapbacktrace`, `backtrace-debug`, `backtrace-eval`,
+      `backtrace--locals` (`get_backtrace_frame` with the `(OFFSET .
+      FUNCTION)` base form, `backtrace_frame_apply`, `specpdl_unrewind`'s
+      swap-in-place unwind/rewind for both plain and forwarded
+      bindings), `backtrace--frames-from-thread` (no thread objects: the
+      `CHECK_THREAD` failure). Frames show their unevaluated forms until
+      every argument is evaluated, exactly as C (`set_backtrace_args`
+      after the argument loop; the evaluated values are rooted in a
+      separate `pending` slot meanwhile). eval.c is fully ported except
+      the debugger entry (`debug-on-exit` is recorded but `call_debugger`
+      is not invoked on frame exit — there is no debugger to call).
 
 ### Ported from data.c
 
@@ -511,8 +522,10 @@ doublings, interleaved uninterns):
   `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 10/10
   files identical (special-forms 108 forms, functions 162, data 140,
   fns 164, printing 69, bignum 99, floatfns 78, hash 140, strings 109,
-  format 67). For format.el the stderr streams (batch `message`) are
-  identical as well.
+  format 67, backtrace 94). For format.el the stderr streams (batch
+  `message`) are identical as well. backtrace.el only inspects frames
+  inside its own functions: the frames below a top-level form belong to
+  the test driver (driver.el in the oracle, Rust here) and differ.
 - Two forms were dropped from the corpus because they cannot be
   compared: `(make-closure #'(lambda (x) x) 1)` aborts GNU Emacs
   itself (SIGABRT: `ASIZE` on an interpreted closure's cons
@@ -554,9 +567,9 @@ doublings, interleaved uninterns):
   modeled).
 - character.c: `char-width`/`string-width` (need `char-width-table`,
   Phase 3/4), `get-byte` (buffers).
-- eval.c: `backtrace-*`, `mapbacktrace`, `backtrace-eval`,
-  `backtrace--locals`, `debug-on-error`/debugger entry, the autoload
-  queue undo (`un_autoload`), `signal-hook-function`.
+- eval.c: `debug-on-error`/debugger entry (`call_debugger`, incl. on
+  `debug-on-exit` frames), the autoload queue undo (`un_autoload`),
+  `signal-hook-function`.
 - data.c: bool-vector operations (no bool-vector type yet),
   `make-variable-buffer-local`/`make-local-variable`/`kill-local-
   variable` (Phase 3 buffer-locals; `local-variable-p` family returns

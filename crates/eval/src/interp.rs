@@ -76,6 +76,11 @@ pub enum SpecBinding {
         args: Vec<LispObject>,
         unevalled: bool,
         debug_on_exit: bool,
+        /// Evaluated arguments accumulated while the frame still shows
+        /// the unevaluated forms (C keeps them in a stack array that the
+        /// conservative GC scans); `commit_backtrace_args` moves them
+        /// into `args`.
+        pending: Vec<LispObject>,
     },
 }
 
@@ -189,6 +194,7 @@ impl Interp {
         };
         crate::errors::syms_of_errors(&mut it);
         crate::eval::syms_of_eval(&mut it);
+        crate::backtrace::syms_of_backtrace(&mut it);
         crate::data::syms_of_data(&mut it);
         crate::fns::syms_of_fns(&mut it);
         crate::hash::syms_of_hash(&mut it);
@@ -353,9 +359,15 @@ impl Interp {
                 }
                 SpecBinding::UnwindForms { forms, .. } => extra.push(*forms),
                 SpecBinding::UnwindFn { arg, .. } => extra.push(*arg),
-                SpecBinding::Backtrace { function, args, .. } => {
+                SpecBinding::Backtrace {
+                    function,
+                    args,
+                    pending,
+                    ..
+                } => {
                     extra.push(*function);
                     extra.extend_from_slice(args);
+                    extra.extend_from_slice(pending);
                 }
             }
         }
@@ -416,34 +428,42 @@ impl Interp {
             args,
             unevalled,
             debug_on_exit: false,
+            pending: Vec::new(),
         });
         idx
     }
 
-    /// C: `set_backtrace_args` — replace a frame's argument record with
-    /// the evaluated arguments.
-    pub(crate) fn set_backtrace_args(&mut self, frame: usize, new_args: Vec<LispObject>) {
-        if let SpecBinding::Backtrace {
-            args, unevalled, ..
-        } = &mut self.specpdl[frame]
-        {
-            *args = new_args;
-            *unevalled = false;
+    /// Start collecting evaluated arguments for FRAME; the frame keeps
+    /// showing its unevaluated forms until `commit_backtrace_args`
+    /// (C: argvals[] on the stack, then `set_backtrace_args`).
+    pub(crate) fn begin_backtrace_args(&mut self, frame: usize, capacity: usize) {
+        if let SpecBinding::Backtrace { pending, .. } = &mut self.specpdl[frame] {
+            pending.clear();
+            pending.reserve(capacity);
         }
     }
 
-    /// Push one evaluated argument into a frame's argument record (keeps
-    /// it rooted while the remaining arguments are evaluated).
+    /// Push one evaluated argument (rooted while the rest are evaluated).
     pub(crate) fn backtrace_push_arg(&mut self, frame: usize, arg: LispObject) {
-        if let SpecBinding::Backtrace { args, .. } = &mut self.specpdl[frame] {
-            args.push(arg);
+        if let SpecBinding::Backtrace { pending, .. } = &mut self.specpdl[frame] {
+            pending.push(arg);
         }
     }
 
-    /// The evaluated arguments recorded in a frame (a copy).
-    pub(crate) fn backtrace_args(&self, frame: usize) -> Vec<LispObject> {
-        match &self.specpdl[frame] {
-            SpecBinding::Backtrace { args, .. } => args.clone(),
+    /// C: `set_backtrace_args` — the frame now shows the evaluated
+    /// arguments; returns a copy of them for the call.
+    pub(crate) fn commit_backtrace_args(&mut self, frame: usize) -> Vec<LispObject> {
+        match &mut self.specpdl[frame] {
+            SpecBinding::Backtrace {
+                args,
+                unevalled,
+                pending,
+                ..
+            } => {
+                *args = std::mem::take(pending);
+                *unevalled = false;
+                args.clone()
+            }
             _ => Vec::new(),
         }
     }

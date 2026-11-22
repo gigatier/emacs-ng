@@ -38,6 +38,7 @@
 #![forbid(unsafe_code)]
 
 pub mod alloc;
+pub mod backtrace;
 pub mod data;
 pub mod digest;
 pub mod editfns;
