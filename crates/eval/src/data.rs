@@ -522,6 +522,12 @@ impl Interp {
             let (c, _) = string_char_and_length(&self.heap.string(array).bytes()[byte..]);
             return Ok(LispObject::from_fixnum(c as i64));
         }
+        if let Some(bv) = self.heap.bool_vector(array) {
+            if idxval < 0 || idxval as usize >= bv.size {
+                return Err(self.args_out_of_range(array, idx));
+            }
+            return Ok(if bv.bitref(idxval as usize) { Qt } else { Qnil });
+        }
         match self.heap.pvsize(array) {
             Some(size) => {
                 if idxval < 0 || idxval as usize >= size {
@@ -535,7 +541,7 @@ impl Interp {
 
     /// C: `ARRAYP` — vector, string, char-table or bool-vector.
     pub fn arrayp(&self, x: LispObject) -> bool {
-        x.is_string() || self.heap.is_plain_vector(x)
+        x.is_string() || self.heap.is_plain_vector(x) || self.heap.is_bool_vector(x)
     }
 
     /// C: `Faset`.
@@ -550,6 +556,17 @@ impl Interp {
                 return Err(self.args_out_of_range(array, idx));
             }
             self.heap.vector_set(array, idxval as usize, newelt);
+            return Ok(newelt);
+        }
+        if self.heap.is_bool_vector(array) {
+            let size = self.heap.bool_vector(array).unwrap().size;
+            if idxval < 0 || idxval as usize >= size {
+                return Err(self.args_out_of_range(array, idx));
+            }
+            self.heap
+                .bool_vector_mut(array)
+                .unwrap()
+                .set(idxval as usize, !newelt.is_nil());
             return Ok(newelt);
         }
         // STRINGP
@@ -1142,6 +1159,7 @@ impl Interp {
                 Vectorlike::Obarray(_) => Qobarray,
                 Vectorlike::Bignum(_) => Qbignum,
                 Vectorlike::HashTable(_) => Qhash_table,
+                Vectorlike::BoolVector(_) => Qbool_vector,
                 Vectorlike::Subr(s) => {
                     if s.max_args == UNEVALLED {
                         Qspecial_form
@@ -1279,9 +1297,6 @@ fn f_char_table_p(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
 }
 fn f_vector_or_char_table_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(bool_to_lisp(it.heap.is_plain_vector(a[0])))
-}
-fn f_bool_vector_p(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
 }
 fn f_arrayp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(bool_to_lisp(it.arrayp(a[0])))
@@ -2005,7 +2020,6 @@ pub fn syms_of_data(it: &mut Interp) {
     it.defsubr("recordp", 1, 1, f_recordp);
     it.defsubr("char-table-p", 1, 1, f_char_table_p);
     it.defsubr("vector-or-char-table-p", 1, 1, f_vector_or_char_table_p);
-    it.defsubr("bool-vector-p", 1, 1, f_bool_vector_p);
     it.defsubr("arrayp", 1, 1, f_arrayp);
     it.defsubr("sequencep", 1, 1, f_sequencep);
     it.defsubr("bufferp", 1, 1, f_bufferp);

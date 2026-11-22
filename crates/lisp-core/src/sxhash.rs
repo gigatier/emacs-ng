@@ -114,6 +114,15 @@ impl Heap {
                     }
                     hash
                 }
+                Vectorlike::BoolVector(bv) => {
+                    // C: sxhash_bool_vector — the size, then up to
+                    // SXHASH_MAX_LEN data words.
+                    let mut hash = bv.size as u64;
+                    for w in bv.words().into_iter().take(SXHASH_MAX_LEN) {
+                        hash = sxhash_combine(hash, w);
+                    }
+                    hash
+                }
                 // Others are 'equal' if they are 'eq', so take their
                 // address as hash.
                 Vectorlike::Obarray(_) | Vectorlike::Subr(_) | Vectorlike::HashTable(_) => {

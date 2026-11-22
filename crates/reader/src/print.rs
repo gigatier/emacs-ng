@@ -280,6 +280,8 @@ impl<'h> Printer<'h> {
                             Bignum(String),
                             /// test name, weakness, purecopy, count
                             HashTable(LispObject, lisp_core::Weakness, bool, usize),
+                            /// size in bits, data bytes
+                            BoolVector(usize, Vec<u8>),
                         }
                         let kind = match self.heap.vectorlike(obj) {
                             // C: print_stack_push_vector ("[", "]", ...)
@@ -298,10 +300,17 @@ impl<'h> Printer<'h> {
                                 h.purecopy,
                                 h.count as usize,
                             ),
+                            Vectorlike::BoolVector(bv) => {
+                                Kind::BoolVector(bv.size, bv.data.clone())
+                            }
                         };
                         match kind {
                             Kind::Bignum(s) => {
                                 self.print_str(&s);
+                                self.depth -= 1;
+                            }
+                            Kind::BoolVector(size, data) => {
+                                self.print_bool_vector(size, &data);
                                 self.depth -= 1;
                             }
                             Kind::HashTable(test_name, weakness, purecopy, count) => {
@@ -623,6 +632,44 @@ impl<'h> Printer<'h> {
             }
             self.printchar(')' as u32);
         }
+    }
+
+    /// C: `print_bool_vector`, src/print.c — `#&N"bytes"`.
+    fn print_bool_vector(&mut self, size: usize, data: &[u8]) {
+        let real_size_in_bytes = data.len();
+        self.print_str(&format!("#&{size}\""));
+
+        // Don't print more bytes than the specified maximum. Negative
+        // values of print-length are invalid. Treat them like a
+        // print-length of nil.
+        let size_in_bytes = match self.flags.length {
+            Some(l) if l >= 0 && (l as usize) < real_size_in_bytes => l as usize,
+            _ => real_size_in_bytes,
+        };
+
+        for i in 0..size_in_bytes {
+            let c = data[i];
+            if c == b'\n' && self.flags.escape_newlines {
+                self.print_str("\\n");
+            } else if c == 0x0C && self.flags.escape_newlines {
+                self.print_str("\\f");
+            } else if c > 0o177 || (self.flags.escape_control_characters && (c < 0x20 || c == 0x7F))
+            {
+                // Use octal escapes to avoid encoding issues.
+                let next_is_octal = i + 1 < size_in_bytes && (b'0'..=b'7').contains(&data[i + 1]);
+                self.octalout(c, next_is_octal);
+            } else {
+                if c == b'"' || c == b'\\' {
+                    self.printchar('\\' as u32);
+                }
+                self.printchar(c as u32);
+            }
+        }
+
+        if size_in_bytes < real_size_in_bytes {
+            self.print_str(" ...");
+        }
+        self.printchar('"' as u32);
     }
 
     /// C: the `Lisp_Symbol` arm of `print_object`.

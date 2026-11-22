@@ -39,6 +39,7 @@
 
 pub mod alloc;
 pub mod backtrace;
+pub mod boolvec;
 pub mod data;
 pub mod digest;
 pub mod editfns;

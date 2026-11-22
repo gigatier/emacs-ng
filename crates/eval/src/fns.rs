@@ -39,6 +39,8 @@ impl Interp {
             self.list_length(sequence)?
         } else if sequence.is_nil() {
             0
+        } else if let Some(bv) = self.heap.bool_vector(sequence) {
+            bv.size
         } else if let Some(n) = self.heap.pvsize(sequence) {
             n
         } else {
@@ -608,6 +610,16 @@ impl Interp {
             }
             return Ok(seq);
         }
+        if let Some(bv) = self.heap.bool_vector_mut(seq) {
+            let size = bv.size;
+            for i in 0..size / 2 {
+                let tem = bv.bitref(i);
+                let other = bv.bitref(size - i - 1);
+                bv.set(i, other);
+                bv.set(size - i - 1, tem);
+            }
+            return Ok(seq);
+        }
         if seq.is_string() {
             return self.freverse(seq);
         }
@@ -640,6 +652,14 @@ impl Interp {
                 self.heap.vector_set(new, i, v);
             }
             return Ok(new);
+        }
+        if let Some(bv) = self.heap.bool_vector(seq) {
+            let size = bv.size;
+            let mut new = BoolVector::new(size);
+            for i in 0..size {
+                new.set(i, bv.bitref(size - i - 1));
+            }
+            return Ok(self.heap.make_bool_vector(new));
         }
         if seq.is_string() {
             let (bytes, nchars, multibyte) = {
@@ -758,6 +778,13 @@ impl Interp {
         if let Some(n) = self.heap.pvsize(seq) {
             for i in 0..n {
                 out.push(self.heap.vector_ref(seq, i));
+            }
+            return Ok(());
+        }
+        if let Some(bv) = self.heap.bool_vector(seq) {
+            // C: bool_vector_ref — t or nil per bit.
+            for i in 0..bv.size {
+                out.push(if bv.bitref(i) { Qt } else { Qnil });
             }
             return Ok(());
         }
@@ -905,6 +932,10 @@ impl Interp {
             let slots: Vec<LispObject> = (0..n).map(|i| self.heap.vector_ref(arg, i)).collect();
             return Ok(self.heap.make_record(slots));
         }
+        if let Some(bv) = self.heap.bool_vector(arg) {
+            let copy = bv.clone();
+            return Ok(self.heap.make_bool_vector(copy));
+        }
         if self.heap.is_closure(arg) {
             let n = self.heap.pvsize(arg).unwrap();
             let slots: Vec<LispObject> = (0..n).map(|i| self.heap.vector_ref(arg, i)).collect();
@@ -938,7 +969,7 @@ impl Interp {
                         vals.push(v);
                     }
                 }
-            } else if seq.is_string() {
+            } else if seq.is_string() || self.heap.is_bool_vector(seq) {
                 let mut elems = Vec::new();
                 self.sequence_elements(seq, &mut elems)?;
                 for c in elems {
@@ -1784,6 +1815,11 @@ fn f_fillarray(it: &mut Interp, a: &[LispObject]) -> EvalResult {
             }
         }
         it.heap.string_set_contents(array, bytes, nchars, multibyte);
+        return Ok(array);
+    }
+    if let Some(bv) = it.heap.bool_vector_mut(array) {
+        // C: bool_vector_fill.
+        bv.fill(!item.is_nil());
         return Ok(array);
     }
     Err(it.wrong_type_argument(Qarrayp, array))

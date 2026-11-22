@@ -211,6 +211,9 @@ impl Interp {
                                     i32::from(len_a > len_b)
                                 });
                             }
+                            (Vectorlike::BoolVector(va), Vectorlike::BoolVector(vb)) => {
+                                return Ok(BoolVector::cmp(va, vb));
+                            }
                             (Vectorlike::Bignum(ba), Vectorlike::Bignum(bb)) => {
                                 return Ok(match ba.cmp(bb) {
                                     std::cmp::Ordering::Less => -1,

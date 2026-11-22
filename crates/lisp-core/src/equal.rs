@@ -129,6 +129,10 @@ impl Heap {
                     if let (Some(b1), Some(b2)) = (self.bignum(o1), self.bignum(o2)) {
                         return Ok(b1 == b2);
                     }
+                    // Boolvectors are compared much like strings.
+                    if let (Some(v1), Some(v2)) = (self.bool_vector(o1), self.bool_vector(o2)) {
+                        return Ok(v1.size == v2.size && v1.data == v2.data);
+                    }
                     // Pseudovectors have the type encoded in the size
                     // field, so this test checks the type too. Aside from
                     // true vectors, closures and records, only `eq`

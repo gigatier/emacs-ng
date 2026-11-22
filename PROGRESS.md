@@ -13,18 +13,19 @@ layout and weak tables swept by the GC, the string family, base64,
 md5/sha), editfns.c's `format`/`format-message`/`message`/`propertize`
 (`styled_format` ported in full, over a C-`printf` emulation), and the
 alloc.c/print.c/lread.c primitives a REPL needs. The golden corpus
-(`tests/golden/*.el`, 11 files, 1230 forms incl. error cases) is
+(`tests/golden/*.el`, 12 files, 1496 forms incl. error cases) is
 **byte-identical** to the 30.2 oracle, also under GC stress
 (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
 reached (Phase 1: 106/106 corpus files byte-identical).
-Size check (2026-11-21): 21.6K lines of Rust (lisp-core 5.6K, reader
-3.0K, eval 12.8K, test-oracle 0.2K; `find … -name '*.rs' | xargs wc -l`)
+Size check (2026-11-21, after bool-vectors): 22.5K lines of Rust
+(lisp-core 5.8K, reader 3.1K, eval 13.4K, test-oracle 0.2K;
+`find crates -name '*.rs' | xargs cat | wc -l`)
 against the 40.6K lines of C in scope for Phases 0–2 (lisp.h, alloc.c,
 lread.c, print.c, eval.c, data.c, fns.c, floatfns.c, bignum.c); the
 whole C core is 559K lines. (Figures of 31.8K–39.3K reported earlier
-the same day were wrong: the shell glob used counted every file twice.) DEFUN coverage by C file (331 subrs defined; counted by
-name against the C `DEFUN`s): eval.c 50/50, data.c 103/120,
-fns.c 98/107, floatfns.c 25/25, alloc.c 15/22, print.c 9/11,
+the same day were wrong: the shell glob used counted every file twice.) DEFUN coverage by C file (341 subrs defined; counted by
+name against the C `DEFUN`s): eval.c 50/50, data.c 111/120,
+fns.c 98/107, floatfns.c 25/25, alloc.c 17/22, print.c 9/11,
 lread.c 12/20, character.c 7/10, editfns.c 11/80 (the rest is
 buffer positions and text), doc.c 1/6 — every gap is listed under
 "Deferred" below with its reason (an earlier figure of 94/107 for
@@ -37,8 +38,10 @@ and `defmacro` work. `subr.el` stops on keymap construction
 `make-variable-buffer-local`, `format-message`, and the variables
 `system-type`, `emacs-version`, `minibuffer-local-map` — nothing else
 in its load path is missing (measured by stubbing those and reloading).
-Next Phase 2 slice: bool-vectors (alloc.c + data.c + the `#&` read
-syntax). Then Phase 3, whose char-tables and
+Bool-vectors landed 2026-11-21 (alloc.c constructors, data.c's eight
+`bool-vector-*` operations, the `#&N"…"` read/print syntax, and every
+fns.c sequence primitive that branches on `BOOL_VECTOR_P`; corpus
+`boolvector.el`, 254 forms). Next: Phase 3, whose char-tables and
 buffer-locals (with a minimal keymap-construction subset of keymap.c)
 are what `subr.el` needs.
 
@@ -250,7 +253,9 @@ doublings, interleaved uninterns):
 
 - ~~`#s(...)` records & hash-table literals~~ — done in Phase 2
   (`record_from_list`, `hash_table_from_plist`).
-- `#^[...]` char-tables, `#&N` bool-vectors, `#[...]` byte-code objects.
+- ~~`#&N"…"` bool-vectors~~ — done in Phase 2 (`read_bool_vector`,
+  `print_bool_vector`, incl. the old one-byte-too-many input form).
+- `#^[...]` char-tables, `#[...]` byte-code objects.
 - `#@N` lazy doc strings (.elc only) and `load`-time machinery.
 - `\N{CHARACTER NAME}` (needs the Unicode name table; `\N{U+HEX}` works).
 - ~~Bignum literals~~ — done in Phase 2: `string_to_number` returns
@@ -347,9 +352,21 @@ doublings, interleaved uninterns):
 
 ### Ported from data.c
 
-- [x] All type predicates (bool-vector/char-table/buffer/marker/thread
-      predicates return nil: those types are later phases); `type-of`,
-      `cl-type-of`
+- [x] All type predicates (char-table/buffer/marker/thread predicates
+      return nil: those types are later phases; `bool-vector-p` is real);
+      `type-of`, `cl-type-of`
+- [x] Bool-vectors (`crates/lisp-core/src/boolvector.rs`,
+      `crates/eval/src/boolvec.rs`): `make-bool-vector bool-vector
+      bool-vector-p bool-vector-exclusive-or bool-vector-union
+      bool-vector-intersection bool-vector-set-difference
+      bool-vector-subsetp bool-vector-not bool-vector-count-population
+      bool-vector-count-consecutive` with `bool_vector_binop_driver`'s
+      DEST contract (nil when DEST is unchanged, `wrong-length-argument`
+      with the sizes) and `aref`/`aset`/`length`/`elt`/`copy-sequence`/
+      `reverse`/`nreverse`/`fillarray`/`append`/`vconcat`/`mapcar`
+      family/`equal`/`sxhash-equal`/`value<` (`bool_vector_cmp`)
+      branches; bits packed little-endian in bytes as in C, padding
+      bits kept zero.
 - [x] `car cdr car-safe cdr-safe setcar setcdr`
 - [x] Symbol cells: `boundp fboundp makunbound fmakunbound
       symbol-function symbol-plist symbol-name bare-symbol fset defalias
@@ -554,9 +571,7 @@ doublings, interleaved uninterns):
   buffers, `secure-hash`/`md5` on buffers (Phase 3); `locale-info`
   (`setlocale`/`nl_langinfo`), `load-average` (sysdep) and
   `yes-or-no-p` (minibuffer) — Phases 5/7.
-- alloc.c: `make-bool-vector`/`bool-vector` (the bool-vector type, with
-  data.c's eight `bool-vector-*` operations and the `#&N"…"` read
-  syntax — next slice), `make-marker` (Phase 3), `make-finalizer`,
+- alloc.c: `make-marker` (Phase 3), `make-finalizer`,
   `malloc-info`/`malloc-trim`/`memory-info` (OS).
 - print.c: `print--preprocess` (print-circle; hash tables now make it
   possible), `redirect-debugging-output` (Phase 7).
@@ -570,8 +585,7 @@ doublings, interleaved uninterns):
 - eval.c: `debug-on-error`/debugger entry (`call_debugger`, incl. on
   `debug-on-exit` frames), the autoload queue undo (`un_autoload`),
   `signal-hook-function`.
-- data.c: bool-vector operations (no bool-vector type yet),
-  `make-variable-buffer-local`/`make-local-variable`/`kill-local-
+- data.c: `make-variable-buffer-local`/`make-local-variable`/`kill-local-
   variable` (Phase 3 buffer-locals; `local-variable-p` family returns
   nil), symbols-with-position (treated as absent).
 - `print`: OVERRIDES argument, `print-circle` (needs hash tables),

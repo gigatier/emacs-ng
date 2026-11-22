@@ -5,6 +5,7 @@
 //! Variants are added as their phases arrive (bool-vectors, char-tables,
 //! hash tables, buffers, ...).
 
+use crate::boolvector::BoolVector;
 use crate::hashtable::HashTable;
 use crate::obarray::Obarray;
 use crate::object::LispObject;
@@ -57,6 +58,8 @@ pub enum Vectorlike {
     Bignum(num_bigint::BigInt),
     /// C: `PVEC_HASH_TABLE` (`struct Lisp_Hash_Table`, src/lisp.h).
     HashTable(Box<HashTable>),
+    /// C: `PVEC_BOOL_VECTOR` (`struct Lisp_Bool_Vector`, src/lisp.h).
+    BoolVector(BoolVector),
 }
 
 impl Default for Vectorlike {
@@ -75,7 +78,8 @@ impl Vectorlike {
             Vectorlike::Obarray(_)
             | Vectorlike::Subr(_)
             | Vectorlike::Bignum(_)
-            | Vectorlike::HashTable(_) => None,
+            | Vectorlike::HashTable(_)
+            | Vectorlike::BoolVector(_) => None,
         }
     }
 
@@ -85,7 +89,8 @@ impl Vectorlike {
             Vectorlike::Obarray(_)
             | Vectorlike::Subr(_)
             | Vectorlike::Bignum(_)
-            | Vectorlike::HashTable(_) => None,
+            | Vectorlike::HashTable(_)
+            | Vectorlike::BoolVector(_) => None,
         }
     }
 }

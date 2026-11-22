@@ -13,9 +13,10 @@ use lisp_core::character::{
     multibyte_chars_in_text, str_as_unibyte, string_char_and_length,
 };
 use lisp_core::{
-    Heap, LispObject, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM, QCpurecopy, QCsize, QCtest,
-    QCweakness, Qbackquote, Qcircular_list, Qcomma, Qcomma_at, Qdata, Qerror, Qfunction,
-    Qhash_table, Qlistp, Qnil, Qpurecopy, Qquote, Qsymbolp, Qtest, Qweakness, Qwrong_type_argument,
+    BOOL_VECTOR_BITS_PER_CHAR, BoolVector, Heap, LispObject, MOST_NEGATIVE_FIXNUM,
+    MOST_POSITIVE_FIXNUM, QCpurecopy, QCsize, QCtest, QCweakness, Qbackquote, Qcircular_list,
+    Qcomma, Qcomma_at, Qdata, Qerror, Qfunction, Qhash_table, Qlistp, Qnil, Qpurecopy, Qquote,
+    Qsymbolp, Qtest, Qweakness, Qwrong_type_argument, bool_vector_bytes,
 };
 
 /// C: `enum Lisp_Closure` slot indices, src/lisp.h.
@@ -286,7 +287,8 @@ impl<'h, 's> Reader<'h, 's> {
                             continue 'read_obj;
                         }
                         Some(a) if a == '&' as u32 => {
-                            return Err(ReadError::Error("#&N bool-vectors not yet ported".into()));
+                            // #&N"..." -- bool-vector
+                            obj = self.read_bool_vector()?;
                         }
                         Some(b) if b == '!' as u32 => {
                             // Shebang: skip the rest of the line.
@@ -1207,6 +1209,53 @@ impl<'h, 's> Reader<'h, 's> {
         }
 
         Ok(chr | modifiers)
+    }
+
+    /// C: `read_bool_vector`, src/lread.c — the `N"..."` after `#&`.
+    fn read_bool_vector(&mut self) -> RResult<LispObject> {
+        let mut length: usize = 0;
+        loop {
+            let c = self.read_char();
+            match c {
+                Some(d) if (b'0' as u32..=b'9' as u32).contains(&d) => {
+                    // C: ckd_mul / ckd_add overflow → invalid_syntax ("#&").
+                    length = match length
+                        .checked_mul(10)
+                        .and_then(|l| l.checked_add((d - b'0' as u32) as usize))
+                    {
+                        Some(l) if l <= i64::MAX as usize => l,
+                        _ => return invalid_syntax("#&"),
+                    };
+                }
+                Some(q) if q == '"' as u32 => break,
+                _ => return invalid_syntax("#&"),
+            }
+        }
+
+        let size_in_chars = bool_vector_bytes(length);
+        let str = self.read_string_literal()?;
+        let (multibyte, schars, bytes) = {
+            let st = self.heap.string(str);
+            (st.is_multibyte(), st.nchars(), st.bytes().to_vec())
+        };
+        // We used to print 1 char too many when the number of bits was a
+        // multiple of 8. Accept such input in case it came from an old
+        // version.
+        if multibyte
+            || !(size_in_chars == schars
+                || (schars > 0 && length == (schars - 1) * BOOL_VECTOR_BITS_PER_CHAR))
+        {
+            return invalid_syntax("#&...");
+        }
+
+        let mut bv = BoolVector::new(length);
+        bv.data.copy_from_slice(&bytes[..size_in_chars]);
+        // Clear the extraneous bits in the last byte.
+        if length != size_in_chars * BOOL_VECTOR_BITS_PER_CHAR {
+            bv.data[size_in_chars - 1] &=
+                ((1u32 << (length % BOOL_VECTOR_BITS_PER_CHAR)) - 1) as u8;
+        }
+        Ok(self.heap.make_bool_vector(bv))
     }
 
     /// C: `read_string_literal`, src/lread.c.

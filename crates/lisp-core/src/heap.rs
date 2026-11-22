@@ -1153,9 +1153,11 @@ impl Heap {
                             | Vectorlike::Closure(v)
                             | Vectorlike::Record(v) => v.len(),
                             Vectorlike::Obarray(o) => o.buckets.len(),
-                            // C: PVEC_SUBR / PVEC_BIGNUM have no Lisp
-                            // children to mark.
-                            Vectorlike::Subr(_) | Vectorlike::Bignum(_) => 0,
+                            // C: PVEC_SUBR / PVEC_BIGNUM / PVEC_BOOL_VECTOR
+                            // have no Lisp children to mark.
+                            Vectorlike::Subr(_)
+                            | Vectorlike::Bignum(_)
+                            | Vectorlike::BoolVector(_) => 0,
                             Vectorlike::HashTable(_) => unreachable!("handled above"),
                         };
                         for k in 0..len {
@@ -1168,7 +1170,8 @@ impl Heap {
                                 Vectorlike::Obarray(o) => o.buckets[k],
                                 Vectorlike::Subr(_)
                                 | Vectorlike::Bignum(_)
-                                | Vectorlike::HashTable(_) => {
+                                | Vectorlike::HashTable(_)
+                                | Vectorlike::BoolVector(_) => {
                                     unreachable!("no slots")
                                 }
                             };

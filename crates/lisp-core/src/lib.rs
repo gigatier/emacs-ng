@@ -19,6 +19,7 @@
 #![forbid(unsafe_code)]
 
 mod arena;
+mod boolvector;
 pub mod character;
 mod cons;
 mod equal;
@@ -33,6 +34,7 @@ mod tail;
 mod textprop;
 mod vector;
 
+pub use boolvector::{BOOL_VECTOR_BITS_PER_CHAR, BoolVector, BoolVectorOp, bool_vector_bytes};
 pub use cons::Cons;
 pub use equal::{EqualError, EqualKind, EqualTable};
 pub use hashtable::{
