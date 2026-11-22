@@ -233,18 +233,18 @@ fn f_backtrace_frames_from_thread(it: &mut Interp, a: &[LispObject]) -> EvalResu
 fn f_backtrace_eval(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     let (exp, nframes, base) = (a[0], a[1], a[2]);
     let frame = it.get_backtrace_frame(nframes, base)?;
-    let count = it.specpdl_index();
     let Some(f) = frame else {
         return Err(it.error("Activation frame not found!"));
     };
-    let distance = (it.specpdl.len() - f) as i64;
-    it.specpdl_unrewind(distance)?;
-    it.record_unwind_protect(backtrace_eval_unrewind, LispObject::from_fixnum(-distance));
-    // Use eval_sub rather than Feval since the main motivation behind
-    // backtrace-eval is to be able to get/set the value of lexical
-    // variables from the debugger.
-    let r = it.eval_sub(exp);
-    it.unwind_result(count, r)
+    it.with_unwind(|it| {
+        let distance = (it.specpdl.len() - f) as i64;
+        it.specpdl_unrewind(distance)?;
+        it.record_unwind_protect(backtrace_eval_unrewind, LispObject::from_fixnum(-distance));
+        // Use eval_sub rather than Feval since the main motivation behind
+        // backtrace-eval is to be able to get/set the value of lexical
+        // variables from the debugger.
+        it.eval_sub(exp)
+    })
 }
 
 /// C: `Fbacktrace__locals`.

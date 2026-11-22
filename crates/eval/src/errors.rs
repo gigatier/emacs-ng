@@ -77,19 +77,13 @@ impl Interp {
                     if !self.find_handler_clause(hc, conditions).is_nil() {
                         // C: skip = distance from the top to this entry.
                         let skip = self.handler_depth() - 1 - i;
-                        let count = self.specpdl_index();
                         let sk = self.push_handler(HandlerKind::SkipConditions(skip + dest));
-                        self.push_root(error);
-                        let r = self.call1(handler, error);
-                        self.pop_root();
-                        let ub = self.unbind_to(count, Qnil);
+                        let r = self
+                            .with_unwind(|it| it.with_root(error, |it| it.call1(handler, error)));
                         self.pop_handler(sk);
                         // A non-local exit from the handler supersedes
                         // this signal (C: the handler's own longjmp).
                         if let Err(u) = r {
-                            return u;
-                        }
-                        if let Err(u) = ub {
                             return u;
                         }
                     }

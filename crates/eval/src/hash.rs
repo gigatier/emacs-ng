@@ -55,21 +55,17 @@ impl Interp {
         // Root the pairs: the user functions may run a GC.
         let flat: Vec<LispObject> = pairs.iter().flat_map(|&(k, v)| [k, v]).collect();
         let rooted = self.heap.list(&flat);
-        self.push_root(rooted);
-        let mut tail = rooted;
-        let mut r = Ok(());
-        while tail.is_cons() {
-            let key = self.heap.car(tail);
-            tail = self.heap.cdr(tail);
-            let value = self.heap.car(tail);
-            tail = self.heap.cdr(tail);
-            if let Err(u) = self.puthash(key, value, table) {
-                r = Err(u);
-                break;
+        self.with_root(rooted, |it| {
+            let mut tail = rooted;
+            while tail.is_cons() {
+                let key = it.heap.car(tail);
+                tail = it.heap.cdr(tail);
+                let value = it.heap.car(tail);
+                tail = it.heap.cdr(tail);
+                it.puthash(key, value, table)?;
             }
-        }
-        self.pop_root();
-        r
+            Ok(())
+        })
     }
 
     /// C: `check_mutable_hash_table`.
@@ -90,12 +86,12 @@ impl Interp {
         if !self.heap.hash_table(table).unwrap().mutable {
             return self.funcall(args);
         }
-        let count = self.specpdl_index();
-        self.inhibit_garbage_collection();
-        self.record_unwind_protect(restore_mutability, table);
-        self.heap.hash_table_mut(table).unwrap().mutable = false;
-        let r = self.funcall(args);
-        self.unwind_result(count, r)
+        self.with_unwind(|it| {
+            it.inhibit_garbage_collection();
+            it.record_unwind_protect(restore_mutability, table);
+            it.heap.hash_table_mut(table).unwrap().mutable = false;
+            it.funcall(args)
+        })
     }
 
     /// C: `hash_from_key` — `h->test->hashfn (key, h)`.

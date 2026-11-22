@@ -164,11 +164,12 @@ fn golden(it: &mut Interp, file: &str) -> i32 {
             }
             Err(u) => return report_uncaught(it, u),
         };
-        it.push_root(form);
-        let idx = it.push_handler_pub(HandlerKind::ConditionCase { conditions: Qt });
-        let r = it.eval(form, Qt);
-        it.pop_handler_pub(idx);
-        it.pop_root();
+        let r = it.with_root(form, |it| {
+            let idx = it.push_handler_pub(HandlerKind::ConditionCase { conditions: Qt });
+            let r = it.eval(form, Qt);
+            it.pop_handler_pub(idx);
+            r
+        });
         match r {
             Ok(v) => {
                 if let Err(u) = it.prin1(v, Qt) {

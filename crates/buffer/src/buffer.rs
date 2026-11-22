@@ -578,10 +578,10 @@ fn f_kill_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
     }
     // Run hooks with the buffer to be killed as the current buffer.
     {
-        let count = it.specpdl_index();
-        record_unwind_protect_excursion(it)?;
-        let r = kill_buffer_run_hooks(it, buffer);
-        let outcome = it.unwind_result(count, r)?;
+        let outcome = it.with_unwind(|it| {
+            record_unwind_protect_excursion(it)?;
+            kill_buffer_run_hooks(it, buffer)
+        })?;
         if outcome != Qunbound {
             return Ok(outcome);
         }
@@ -631,10 +631,7 @@ fn f_kill_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
     }
     // The killed buffer is no longer in Vbuffer_alist: root it while the
     // hook runs.
-    it.push_root(buffer);
-    let r = run_buffer_list_update_hook(it, buffer);
-    it.pop_root();
-    r?;
+    it.with_root(buffer, |it| run_buffer_list_update_hook(it, buffer))?;
     Ok(Qt)
 }
 
@@ -704,14 +701,14 @@ fn f_set_buffer_major_mode(it: &mut Interp, a: &[LispObject]) -> eval::EvalResul
     if function.is_nil() {
         return Ok(Qnil);
     }
-    let count = it.specpdl_index();
     // To select a nonfundamental mode, select the buffer temporarily and
     // then call the mode function.
-    record_unwind_current_buffer(it);
-    let r = set_buffer(it, buffer)
-        .and_then(|_| it.call0(function))
-        .map(|_| Qnil);
-    it.unwind_result(count, r)
+    it.with_unwind(|it| {
+        record_unwind_current_buffer(it);
+        set_buffer(it, buffer)?;
+        it.call0(function)?;
+        Ok(Qnil)
+    })
 }
 
 /// C: `Fcurrent_buffer`.

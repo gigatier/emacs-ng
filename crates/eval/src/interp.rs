@@ -352,6 +352,47 @@ impl Interp {
         self.per_buffer_symbols[slot as usize] = sym;
     }
 
+    // ----------------------------------------------------------------
+    // Scoped guards. C protects a frame's temporaries with its
+    // conservative stack scan and unbinds on longjmp; here both are
+    // explicit, and these scopes make them impossible to forget: the
+    // roots and specpdl entries a body pushes are dropped on *every*
+    // exit, including `?` returns.
+    // ----------------------------------------------------------------
+
+    /// Run F with OBJS rooted for its duration.
+    pub fn with_roots<T>(&mut self, objs: &[LispObject], f: impl FnOnce(&mut Interp) -> T) -> T {
+        let depth = self.roots.len();
+        self.roots.extend_from_slice(objs);
+        let r = f(self);
+        self.roots.truncate(depth);
+        r
+    }
+
+    /// Run F with OBJ rooted for its duration.
+    pub fn with_root<T>(&mut self, obj: LispObject, f: impl FnOnce(&mut Interp) -> T) -> T {
+        self.with_roots(&[obj], f)
+    }
+
+    /// Run F, dropping any roots it pushes with [`Interp::push_root`]
+    /// (for bodies that root values as they produce them).
+    pub fn with_root_scope<T>(&mut self, f: impl FnOnce(&mut Interp) -> T) -> T {
+        let depth = self.roots.len();
+        let r = f(self);
+        self.roots.truncate(depth);
+        r
+    }
+
+    /// C: `specpdl_ref count = SPECPDL_INDEX (); ... return unbind_to
+    /// (count, val);` — run F, then unbind everything it bound or
+    /// recorded (`specbind`, `record_unwind_protect`, ...). On an error
+    /// the entries are unwound and the error propagates.
+    pub fn with_unwind(&mut self, f: impl FnOnce(&mut Interp) -> EvalResult) -> EvalResult {
+        let count = self.specpdl_index();
+        let r = f(self);
+        self.unwind_result(count, r)
+    }
+
     /// C: `print_prepare` on `Vprin1_to_string_buffer` — run F with the
     /// `" prin1"` buffer current (and the caller's buffer restored after),
     /// so that buffer-local values of the print variables are the ones of
@@ -454,21 +495,6 @@ impl Interp {
     /// [`Interp::pop_root`].
     pub fn push_root(&mut self, obj: LispObject) {
         self.roots.push(obj);
-    }
-
-    pub fn pop_root(&mut self) -> LispObject {
-        self.roots.pop().expect("pop_root on empty root stack")
-    }
-
-    pub fn root_depth(&self) -> usize {
-        self.roots.len()
-    }
-
-    /// Drop every root pushed since DEPTH (C: the conservative stack scan
-    /// forgets a frame's temporaries when the frame returns).
-    pub fn pop_roots_to(&mut self, depth: usize) {
-        debug_assert!(depth <= self.roots.len());
-        self.roots.truncate(depth);
     }
 
     /// C: `maybe_gc`, src/lisp.h, at an evaluator safepoint.

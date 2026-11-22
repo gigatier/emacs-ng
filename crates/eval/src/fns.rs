@@ -957,25 +957,24 @@ impl Interp {
         collect: bool,
     ) -> Result<Vec<LispObject>, Unwind> {
         let leni = self.flength(seq)?.xfixnum() as usize;
-        let root_depth = self.root_depth();
-        let r = (|| -> Result<Vec<LispObject>, Unwind> {
+        self.with_root_scope(|it| -> Result<Vec<LispObject>, Unwind> {
             let mut vals = Vec::with_capacity(if collect { leni } else { 0 });
-            if self.heap.pvsize(seq).is_some() {
+            if it.heap.pvsize(seq).is_some() {
                 for i in 0..leni {
-                    let dummy = self.heap.vector_ref(seq, i);
-                    let v = self.call1(fun, dummy)?;
+                    let dummy = it.heap.vector_ref(seq, i);
+                    let v = it.call1(fun, dummy)?;
                     if collect {
-                        self.push_root(v);
+                        it.push_root(v);
                         vals.push(v);
                     }
                 }
-            } else if seq.is_string() || self.heap.is_bool_vector(seq) {
+            } else if seq.is_string() || it.heap.is_bool_vector(seq) {
                 let mut elems = Vec::new();
-                self.sequence_elements(seq, &mut elems)?;
+                it.sequence_elements(seq, &mut elems)?;
                 for c in elems {
-                    let v = self.call1(fun, c)?;
+                    let v = it.call1(fun, c)?;
                     if collect {
-                        self.push_root(v);
+                        it.push_root(v);
                         vals.push(v);
                     }
                 }
@@ -985,22 +984,18 @@ impl Interp {
                 let mut tail = seq;
                 let mut i = 0;
                 while i < leni && tail.is_cons() {
-                    let dummy = self.heap.car(tail);
-                    let v = self.call1(fun, dummy)?;
+                    let dummy = it.heap.car(tail);
+                    let v = it.call1(fun, dummy)?;
                     if collect {
-                        self.push_root(v);
+                        it.push_root(v);
                         vals.push(v);
                     }
-                    tail = self.heap.cdr(tail);
+                    tail = it.heap.cdr(tail);
                     i += 1;
                 }
             }
             Ok(vals)
-        })();
-        while self.root_depth() > root_depth {
-            self.pop_root();
-        }
-        r
+        })
     }
 
     // ----------------------------------------------------------------
@@ -1240,25 +1235,20 @@ impl Interp {
     ) -> Result<(), Unwind> {
         // Compute keys first (rooted), then merge sort by index.
         let n = items.len();
-        let root_depth = self.root_depth();
-        let r = (|| -> Result<(), Unwind> {
+        self.with_root_scope(|it| -> Result<(), Unwind> {
             let mut keys: Vec<LispObject> = Vec::with_capacity(n);
             for &x in items.iter() {
-                let k = if key.is_nil() { x } else { self.call1(key, x)? };
-                self.push_root(k);
+                let k = if key.is_nil() { x } else { it.call1(key, x)? };
+                it.push_root(k);
                 keys.push(k);
             }
             let mut idx: Vec<usize> = (0..n).collect();
             let mut buf = vec![0usize; n];
-            self.merge_sort(&mut idx, &mut buf, &keys, lessp, reverse)?;
+            it.merge_sort(&mut idx, &mut buf, &keys, lessp, reverse)?;
             let sorted: Vec<LispObject> = idx.iter().map(|&i| items[i]).collect();
             *items = sorted;
             Ok(())
-        })();
-        while self.root_depth() > root_depth {
-            self.pop_root();
-        }
-        r
+        })
     }
 
     fn merge_sort(
@@ -1664,10 +1654,9 @@ fn f_sort(it: &mut Interp, a: &[LispObject]) -> EvalResult {
         return Err(it.wrong_type_argument(pred, seq));
     }
     it.sequence_elements(seq, &mut items)?;
-    it.push_root(seq);
-    let r = it.sort_vec(&mut items, lessp, key, !reverse.is_nil());
-    it.pop_root();
-    r?;
+    it.with_root(seq, |it| {
+        it.sort_vec(&mut items, lessp, key, !reverse.is_nil())
+    })?;
     if seq.is_cons() {
         if !inplace.is_nil() {
             let mut tail = seq;
@@ -1852,15 +1841,7 @@ fn f_mapconcat(it: &mut Interp, a: &[LispObject]) -> EvalResult {
         }
         parts.push(v);
     }
-    let root_depth = it.root_depth();
-    for &p in &parts {
-        it.push_root(p);
-    }
-    let r = it.concat_to_string(&parts);
-    while it.root_depth() > root_depth {
-        it.pop_root();
-    }
-    r
+    it.with_roots(&parts, |it| it.concat_to_string(&parts))
 }
 fn f_featurep(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     it.featurep(a[0], a[1])

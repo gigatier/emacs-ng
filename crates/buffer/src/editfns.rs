@@ -635,9 +635,7 @@ fn subst_char_in_region_unwind_1(it: &mut Interp, arg: LispObject) {
 /// C: `Fsubst_char_in_region` — the specpdl entries it records are
 /// unwound on every exit (C: the error longjmp unbinds them).
 fn f_subst_char_in_region(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let count = it.specpdl_index();
-    let r = subst_char_in_region_body(it, a);
-    it.unwind_result(count, r)
+    it.with_unwind(|it| subst_char_in_region_body(it, a))
 }
 
 fn subst_char_in_region_body(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
@@ -767,11 +765,9 @@ fn subst_char_in_region_body(it: &mut Interp, a: &[LispObject]) -> eval::EvalRes
                     let string = it.heap.make_multibyte_string(tostr.clone(), 1);
                     // replace_range is less efficient, because it moves the
                     // gap, but it handles combining correctly.
-                    it.push_root(tem);
-                    let r =
-                        replace_range(it, pos, pos + 1, string, false, false, true, false, false);
-                    it.pop_root();
-                    r?;
+                    it.with_root(tem, |it| {
+                        replace_range(it, pos, pos + 1, string, false, false, true, false, false)
+                    })?;
                     pos_byte_next = cur(it).charpos_to_bytepos(pos);
                     if pos_byte_next > pos_byte {
                         // Before combining happened. We should not
@@ -1179,11 +1175,11 @@ fn save_restriction_restore(it: &mut Interp, data: LispObject) {
 
 /// C: `Fsave_restriction` (UNEVALLED).
 fn f_save_restriction(it: &mut Interp, body: LispObject) -> eval::EvalResult {
-    let count = it.specpdl_index();
-    let data = save_restriction_save(it)?;
-    it.record_unwind_protect(save_restriction_restore, data);
-    let r = it.progn(body);
-    it.unwind_result(count, r)
+    it.with_unwind(|it| {
+        let data = save_restriction_save(it)?;
+        it.record_unwind_protect(save_restriction_restore, data);
+        it.progn(body)
+    })
 }
 
 // ----------------------------------------------------------------------
@@ -1216,18 +1212,18 @@ pub fn record_unwind_protect_excursion(it: &mut Interp) -> R {
 
 /// C: `Fsave_excursion` (UNEVALLED).
 fn f_save_excursion(it: &mut Interp, body: LispObject) -> eval::EvalResult {
-    let count = it.specpdl_index();
-    record_unwind_protect_excursion(it)?;
-    let r = it.progn(body);
-    it.unwind_result(count, r)
+    it.with_unwind(|it| {
+        record_unwind_protect_excursion(it)?;
+        it.progn(body)
+    })
 }
 
 /// C: `Fsave_current_buffer` (UNEVALLED).
 fn f_save_current_buffer(it: &mut Interp, body: LispObject) -> eval::EvalResult {
-    let count = it.specpdl_index();
-    record_unwind_current_buffer(it);
-    let r = it.progn(body);
-    it.unwind_result(count, r)
+    it.with_unwind(|it| {
+        record_unwind_current_buffer(it);
+        it.progn(body)
+    })
 }
 
 // ----------------------------------------------------------------------

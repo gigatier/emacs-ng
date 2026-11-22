@@ -36,10 +36,7 @@ impl Interp {
         if obj.is_fixnum() || obj.is_symbol() || obj.is_float() {
             return Ok(());
         }
-        self.push_root(obj);
-        let r = self.thaw_read_object_1(obj);
-        self.pop_root();
-        r
+        self.with_root(obj, |it| it.thaw_read_object_1(obj))
     }
 
     fn thaw_read_object_1(&mut self, obj: LispObject) -> Result<(), Unwind> {
@@ -214,39 +211,37 @@ impl Interp {
         let lexical = lexical_binding_cookie(&src);
         let path_str = self.heap.make_string(&path.to_string_lossy());
 
-        let count = self.specpdl_index();
-        self.specbind(Qload_file_name, path_str)?;
-        let ltfn = self.heap.intern("load-true-file-name");
-        self.specbind(ltfn, path_str)?;
-        self.specbind(Qload_in_progress, Qt)?;
-        self.specbind(Qlexical_binding, if lexical { Qt } else { Qnil })?;
-        let r = self.readevalloop(&src, lexical);
-        self.unwind_result(count, r)?;
+        self.with_unwind(|it| {
+            it.specbind(Qload_file_name, path_str)?;
+            let ltfn = it.heap.intern("load-true-file-name");
+            it.specbind(ltfn, path_str)?;
+            it.specbind(Qload_in_progress, Qt)?;
+            it.specbind(Qlexical_binding, if lexical { Qt } else { Qnil })?;
+            it.readevalloop(&src, lexical)
+        })?;
         Ok(Qt)
     }
 
     /// C: `readevalloop` — read and evaluate every form of SRC.
     pub fn readevalloop(&mut self, src: &str, lexical: bool) -> EvalResult {
-        let count = self.specpdl_index();
         let env = if lexical { self.heap.list(&[Qt]) } else { Qnil };
-        self.specbind(Qinternal_interpreter_environment, env)?;
-        let r = (|| -> EvalResult {
+        self.with_unwind(|it| {
+            it.specbind(Qinternal_interpreter_environment, env)?;
             let mut pos = 0usize;
             loop {
-                let next = reader::read_next_form(&mut self.heap, src, pos);
+                let next = reader::read_next_form(&mut it.heap, src, pos);
                 match next {
                     Ok(None) => break,
                     Ok(Some((form, new_pos))) => {
                         pos = new_pos;
-                        self.thaw_read_object(form)?;
-                        self.eval_sub(form)?;
+                        it.thaw_read_object(form)?;
+                        it.eval_sub(form)?;
                     }
-                    Err(e) => return Err(self.read_error_to_unwind(e)),
+                    Err(e) => return Err(it.read_error_to_unwind(e)),
                 }
             }
             Ok(Qt)
-        })();
-        self.unwind_result(count, r)
+        })
     }
 
     /// Search `load-path` (then the name as given) for FILE with the

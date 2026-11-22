@@ -149,31 +149,33 @@ impl Interp {
                     continue; // retry
                 }
                 if funcar == Qmacro {
-                    let count1 = self.specpdl_index();
-                    // Bind lexical-binding during expansion of the macro,
-                    // so the macro can know reliably if the code it
-                    // outputs will be interpreted using lexical-binding.
-                    let lb = if self.lexenv().is_nil() { Qnil } else { Qt };
-                    self.specbind(Qlexical_binding, lb)?;
+                    let exp = self.with_unwind(|it| {
+                        // Bind lexical-binding during expansion of the
+                        // macro, so the macro can know reliably if the
+                        // code it outputs will be interpreted using
+                        // lexical-binding.
+                        let lb = if it.lexenv().is_nil() { Qnil } else { Qt };
+                        it.specbind(Qlexical_binding, lb)?;
 
-                    // Make the macro aware of any defvar declarations in scope.
-                    let mut dynvars = self.var(Qmacroexp__dynvars);
-                    let orig_dynvars = dynvars;
-                    let mut p = self.lexenv();
-                    while !p.is_nil() {
-                        let e = self.heap.car(p);
-                        if e.is_symbol() {
-                            dynvars = self.heap.cons(e, dynvars);
+                        // Make the macro aware of any defvar declarations
+                        // in scope.
+                        let mut dynvars = it.var(Qmacroexp__dynvars);
+                        let orig_dynvars = dynvars;
+                        let mut p = it.lexenv();
+                        while !p.is_nil() {
+                            let e = it.heap.car(p);
+                            if e.is_symbol() {
+                                dynvars = it.heap.cons(e, dynvars);
+                            }
+                            p = it.heap.cdr(p);
                         }
-                        p = self.heap.cdr(p);
-                    }
-                    if dynvars != orig_dynvars {
-                        self.specbind(Qmacroexp__dynvars, dynvars)?;
-                    }
+                        if dynvars != orig_dynvars {
+                            it.specbind(Qmacroexp__dynvars, dynvars)?;
+                        }
 
-                    let expander = self.heap.cdr(fun);
-                    let exp = self.apply1(expander, original_args);
-                    let exp = self.unwind_result(count1, exp)?;
+                        let expander = it.heap.cdr(fun);
+                        it.apply1(expander, original_args)
+                    })?;
                     return self.eval_sub(exp);
                 }
                 if funcar == Qlambda {
@@ -214,16 +216,16 @@ impl Interp {
 
     /// C: `Feval`, src/eval.c.
     pub fn eval(&mut self, form: LispObject, lexical: LispObject) -> EvalResult {
-        let count = self.specpdl_index();
         let env = if lexical.is_cons() || lexical.is_nil() {
             lexical
         } else {
             // C: list_of_t
             self.heap.list(&[Qt])
         };
-        self.specbind(Qinternal_interpreter_environment, env)?;
-        let r = self.eval_sub(form);
-        self.unwind_result(count, r)
+        self.with_unwind(|it| {
+            it.specbind(Qinternal_interpreter_environment, env)?;
+            it.eval_sub(form)
+        })
     }
 
     // ----------------------------------------------------------------
@@ -345,103 +347,96 @@ impl Interp {
             unreachable!("funcall_lambda on non-function");
         }
 
-        let count = self.specpdl_index();
-        let nargs = arg_vector.len();
-        let mut i = 0usize;
-        let mut optional = false;
-        let mut rest = false;
-        let mut previous_rest = false;
-        while syms_left.is_cons() {
-            let next = self.heap.car(syms_left);
-            if !next.is_symbol() {
-                return Err(self.unwind_err(count, Qinvalid_function, fun));
-            }
-            if next == Qand_rest {
-                if rest || previous_rest {
-                    return Err(self.unwind_err(count, Qinvalid_function, fun));
+        // C: xsignal's longjmp unbinds whatever was bound so far; the
+        // scope does the same on every early return.
+        self.with_unwind(|it| {
+            let nargs = arg_vector.len();
+            let mut i = 0usize;
+            let mut optional = false;
+            let mut rest = false;
+            let mut previous_rest = false;
+            while syms_left.is_cons() {
+                let next = it.heap.car(syms_left);
+                if !next.is_symbol() {
+                    return Err(it.xsignal1(Qinvalid_function, fun));
                 }
-                rest = true;
-                previous_rest = true;
-            } else if next == Qand_optional {
-                if optional || rest || previous_rest {
-                    return Err(self.unwind_err(count, Qinvalid_function, fun));
-                }
-                optional = true;
-            } else {
-                let arg;
-                if rest {
-                    arg = self.heap.list(&arg_vector[i..]);
-                    i = nargs;
-                } else if i < nargs {
-                    arg = arg_vector[i];
-                    i += 1;
-                } else if !optional {
-                    let n = LispObject::from_fixnum(nargs as i64);
-                    let u = self.xsignal2(Qwrong_number_of_arguments, fun, n);
-                    return Err(self.unwind_unwind(count, u));
-                } else {
-                    arg = Qnil;
-                }
-
-                // Bind the argument.
-                if !lexenv.is_nil() {
-                    // Lexically bind NEXT by adding it to the lexenv alist.
-                    let cell = self.heap.cons(next, arg);
-                    lexenv = self.heap.cons(cell, lexenv);
-                } else {
-                    // Dynamically bind NEXT.
-                    if let Err(u) = self.specbind(next, arg) {
-                        return Err(self.unwind_unwind(count, u));
+                if next == Qand_rest {
+                    if rest || previous_rest {
+                        return Err(it.xsignal1(Qinvalid_function, fun));
                     }
+                    rest = true;
+                    previous_rest = true;
+                } else if next == Qand_optional {
+                    if optional || rest || previous_rest {
+                        return Err(it.xsignal1(Qinvalid_function, fun));
+                    }
+                    optional = true;
+                } else {
+                    let arg;
+                    if rest {
+                        arg = it.heap.list(&arg_vector[i..]);
+                        i = nargs;
+                    } else if i < nargs {
+                        arg = arg_vector[i];
+                        i += 1;
+                    } else if !optional {
+                        let n = LispObject::from_fixnum(nargs as i64);
+                        return Err(it.xsignal2(Qwrong_number_of_arguments, fun, n));
+                    } else {
+                        arg = Qnil;
+                    }
+
+                    // Bind the argument.
+                    if !lexenv.is_nil() {
+                        // Lexically bind NEXT by adding it to the lexenv alist.
+                        let cell = it.heap.cons(next, arg);
+                        lexenv = it.heap.cons(cell, lexenv);
+                    } else {
+                        // Dynamically bind NEXT.
+                        it.specbind(next, arg)?;
+                    }
+                    previous_rest = false;
                 }
-                previous_rest = false;
+                syms_left = it.heap.cdr(syms_left);
             }
-            syms_left = self.heap.cdr(syms_left);
-        }
 
-        if !syms_left.is_nil() || previous_rest {
-            return Err(self.unwind_err(count, Qinvalid_function, fun));
-        } else if i < nargs {
-            let n = LispObject::from_fixnum(nargs as i64);
-            let u = self.xsignal2(Qwrong_number_of_arguments, fun, n);
-            return Err(self.unwind_unwind(count, u));
-        }
-
-        if lexenv != self.lexenv() {
-            // Instantiate a new lexical environment.
-            if let Err(u) = self.specbind(Qinternal_interpreter_environment, lexenv) {
-                return Err(self.unwind_unwind(count, u));
+            if !syms_left.is_nil() || previous_rest {
+                return Err(it.xsignal1(Qinvalid_function, fun));
+            } else if i < nargs {
+                let n = LispObject::from_fixnum(nargs as i64);
+                return Err(it.xsignal2(Qwrong_number_of_arguments, fun, n));
             }
-        }
 
-        let val = if fun.is_cons() {
-            let body = self.heap.cdr(self.heap.cdr(fun));
-            self.progn(body)
-        } else {
-            let code = self.heap.vector_ref(fun, CLOSURE_CODE);
-            if code.is_cons() {
-                // Interpreted function.
-                self.progn(code)
+            if lexenv != it.lexenv() {
+                // Instantiate a new lexical environment.
+                it.specbind(Qinternal_interpreter_environment, lexenv)?;
+            }
+
+            if fun.is_cons() {
+                let body = it.heap.cdr(it.heap.cdr(fun));
+                it.progn(body)
             } else {
-                Err(self.error("Byte-code execution is not supported"))
+                let code = it.heap.vector_ref(fun, CLOSURE_CODE);
+                if code.is_cons() {
+                    // Interpreted function.
+                    it.progn(code)
+                } else {
+                    Err(it.error("Byte-code execution is not supported"))
+                }
             }
-        };
-        self.unwind_result(count, val)
-    }
-
-    /// Signal ERROR_SYMBOL with ARG after unbinding to COUNT (for error
-    /// paths that have already pushed bindings).
-    fn unwind_err(&mut self, count: usize, error_symbol: LispObject, arg: LispObject) -> Unwind {
-        let u = self.xsignal1(error_symbol, arg);
-        self.unwind_unwind(count, u)
+        })
     }
 
     /// Unbind to COUNT while an Unwind is in flight; a failure while
     /// unwinding supersedes it (C: the newer longjmp wins).
     pub(crate) fn unwind_unwind(&mut self, count: usize, u: Unwind) -> Unwind {
-        let roots = self.root_unwind(u);
-        let r = self.unbind_to(count, Qnil);
-        self.unroot(roots);
+        // Root the Lisp objects carried by the in-flight Unwind (C marks
+        // `handler->val` during GC).
+        let objs: Vec<LispObject> = match u {
+            Unwind::Signal { error, .. } => vec![error],
+            Unwind::Throw { tag, value, .. } => vec![tag, value],
+        };
+        let r = self.with_roots(&objs, |it| it.unbind_to(count, Qnil));
         match r {
             Ok(_) => u,
             Err(u2) => u2,
@@ -455,28 +450,6 @@ impl Interp {
         match r {
             Ok(v) => self.unbind_to(count, v),
             Err(u) => Err(self.unwind_unwind(count, u)),
-        }
-    }
-
-    /// Root the Lisp objects carried by an in-flight Unwind (C marks
-    /// `handler->val` during GC).
-    fn root_unwind(&mut self, u: Unwind) -> usize {
-        match u {
-            Unwind::Signal { error, .. } => {
-                self.push_root(error);
-                1
-            }
-            Unwind::Throw { tag, value, .. } => {
-                self.push_root(tag);
-                self.push_root(value);
-                2
-            }
-        }
-    }
-
-    fn unroot(&mut self, n: usize) {
-        for _ in 0..n {
-            self.pop_root();
         }
     }
 
@@ -693,10 +666,7 @@ impl Interp {
         let quitf = self.var(Qquit_flag);
         self.set_var(Qquit_flag, Qnil);
 
-        self.push_root(value);
-        let r = self.unbind_loop(count);
-        self.pop_root();
-        r?;
+        self.with_root(value, |it| it.unbind_loop(count))?;
 
         if self.var(Qquit_flag).is_nil() && !quitf.is_nil() {
             self.set_var(Qquit_flag, quitf);
@@ -1148,10 +1118,7 @@ impl Interp {
                 // Handler index t corresponds to clause (top - 1 - t).
                 let chosen = clauses[top - 1 - t];
                 self.lisp_eval_depth = depth;
-                self.push_root(error);
-                let ub = self.unbind_to(pdlcount, Qnil);
-                self.pop_root();
-                ub?;
+                self.with_root(error, |it| it.unbind_to(pdlcount, Qnil))?;
                 let handler_body = self.heap.cdr(chosen);
                 if var.is_nil() {
                     return self.progn(handler_body);
@@ -1189,10 +1156,10 @@ impl Interp {
             val = self.heap.cons(cell, env);
             handler_var = Qinternal_interpreter_environment;
         }
-        let count = self.specpdl_index();
-        self.specbind(handler_var, val)?;
-        let r = self.progn(body);
-        self.unwind_result(count, r)
+        self.with_unwind(|it| {
+            it.specbind(handler_var, val)?;
+            it.progn(body)
+        })
     }
 
     /// C: `Fthrow`, src/eval.c — returns the Unwind to propagate.
@@ -1244,10 +1211,11 @@ impl Interp {
     /// C: `Fmacroexpand`, src/eval.c.
     pub fn macroexpand(&mut self, form: LispObject, environment: LispObject) -> EvalResult {
         let mut form = form;
-        self.push_root(form);
-        let r = self.macroexpand_loop(&mut form, environment);
-        self.pop_root();
-        r
+        // Every expansion is rooted until the outermost call returns.
+        self.with_root_scope(|it| {
+            it.push_root(form);
+            it.macroexpand_loop(&mut form, environment)
+        })
     }
 
     fn macroexpand_loop(&mut self, form: &mut LispObject, environment: LispObject) -> EvalResult {
@@ -1299,9 +1267,8 @@ impl Interp {
                 break;
             }
             *form = newform;
-            // Re-root the current form (the previous root slot holds the
-            // original, which the caller still references).
-            self.pop_root();
+            // Root the new form too (the scope opened by `macroexpand`
+            // drops all of them at once).
             self.push_root(newform);
         }
         Ok(*form)
@@ -1387,52 +1354,46 @@ impl Interp {
         }
         let mut ret = Qnil;
         let mut val = val;
-        self.push_root(val);
-        let r = (|| -> EvalResult {
+        self.with_root(val, |it| {
             while val.is_cons() && ret.is_nil() {
-                let f = self.heap.car(val);
+                let f = it.heap.car(val);
                 if f == Qt {
                     // t indicates this hook has a local binding; it means
                     // to run the global binding too.
-                    let global_vals = self.default_value(sym)?;
+                    let global_vals = it.default_value(sym)?;
                     if global_vals.is_nil() {
-                        val = self.heap.cdr(val);
+                        val = it.heap.cdr(val);
                         continue;
                     }
-                    if !global_vals.is_cons() || self.heap.car(global_vals) == Qlambda {
+                    if !global_vals.is_cons() || it.heap.car(global_vals) == Qlambda {
                         call_args[0] = global_vals;
-                        ret = funcall(self, &call_args)?;
+                        ret = funcall(it, &call_args)?;
                     } else {
-                        let mut g = global_vals;
-                        self.push_root(g);
-                        while g.is_cons() && ret.is_nil() {
-                            let f = self.heap.car(g);
-                            // In a global value, t should not occur. If it
-                            // does, we must ignore it to avoid an endless loop.
-                            if f != Qt {
-                                call_args[0] = f;
-                                match funcall(self, &call_args) {
-                                    Ok(v) => ret = v,
-                                    Err(u) => {
-                                        self.pop_root();
-                                        return Err(u);
-                                    }
+                        ret = it.with_root(global_vals, |it| {
+                            let mut g = global_vals;
+                            let mut ret = ret;
+                            while g.is_cons() && ret.is_nil() {
+                                let f = it.heap.car(g);
+                                // In a global value, t should not occur. If
+                                // it does, we must ignore it to avoid an
+                                // endless loop.
+                                if f != Qt {
+                                    call_args[0] = f;
+                                    ret = funcall(it, &call_args)?;
                                 }
+                                g = it.heap.cdr(g);
                             }
-                            g = self.heap.cdr(g);
-                        }
-                        self.pop_root();
+                            Ok::<LispObject, Unwind>(ret)
+                        })?;
                     }
                 } else {
                     call_args[0] = f;
-                    ret = funcall(self, &call_args)?;
+                    ret = funcall(it, &call_args)?;
                 }
-                val = self.heap.cdr(val);
+                val = it.heap.cdr(val);
             }
             Ok(ret)
-        })();
-        self.pop_root();
-        r
+        })
     }
 
     /// C: `Ffunc_arity` + `lambda_arity`, src/eval.c.
@@ -1693,10 +1654,7 @@ fn f_progn(it: &mut Interp, body: LispObject) -> EvalResult {
 /// C: `Fprog1`.
 fn f_prog1(it: &mut Interp, args: LispObject) -> EvalResult {
     let val = it.eval_sub(it.heap.car(args))?;
-    it.push_root(val);
-    let r = it.progn(it.heap.cdr(args));
-    it.pop_root();
-    r?;
+    it.with_root(val, |it| it.progn(it.heap.cdr(args)))?;
     Ok(val)
 }
 
@@ -1857,10 +1815,9 @@ fn f_internal_make_var_non_special(it: &mut Interp, a: &[LispObject]) -> EvalRes
 
 /// C: `FletX` (`let*`).
 fn f_letx(it: &mut Interp, args: LispObject) -> EvalResult {
-    let count = it.specpdl_index();
     let lexenv = it.lexenv();
     let varlist = it.heap.car(args);
-    let r = (|| -> EvalResult {
+    it.with_unwind(|it| {
         let mut tail = varlist;
         let mut iter = lisp_core::TailIter::new(varlist);
         while let Some(t) = iter.step(&it.heap) {
@@ -1908,23 +1865,17 @@ fn f_letx(it: &mut Interp, args: LispObject) -> EvalResult {
         let _ = tail;
         it.check_list_end(iter.tail, varlist)?;
         it.progn(it.heap.cdr(args))
-    })();
-    it.unwind_result(count, r)
+    })
 }
 
 /// C: `Flet`.
 fn f_let(it: &mut Interp, args: LispObject) -> EvalResult {
-    let count = it.specpdl_index();
-    let root_depth = it.root_depth();
-    let r = f_let_body(it, args, count);
-    // Drop the temporaries' roots (balanced regardless of outcome).
-    while it.root_depth() > root_depth {
-        it.pop_root();
-    }
-    it.unwind_result(count, r)
+    // The temporaries' roots and the bindings are both dropped on every
+    // exit.
+    it.with_unwind(|it| it.with_root_scope(|it| f_let_body(it, args)))
 }
 
-fn f_let_body(it: &mut Interp, args: LispObject, _count: usize) -> EvalResult {
+fn f_let_body(it: &mut Interp, args: LispObject) -> EvalResult {
     let varlist = it.heap.car(args);
     let varlist_len = it.list_length(varlist)?;
 
@@ -2008,10 +1959,10 @@ fn f_throw(it: &mut Interp, a: &[LispObject]) -> EvalResult {
 
 /// C: `Funwind_protect`.
 fn f_unwind_protect(it: &mut Interp, args: LispObject) -> EvalResult {
-    let count = it.specpdl_index();
-    it.record_unwind_forms(it.heap.cdr(args));
-    let r = it.eval_sub(it.heap.car(args));
-    it.unwind_result(count, r)
+    it.with_unwind(|it| {
+        it.record_unwind_forms(it.heap.cdr(args));
+        it.eval_sub(it.heap.car(args))
+    })
 }
 
 /// C: `Fcondition_case`.

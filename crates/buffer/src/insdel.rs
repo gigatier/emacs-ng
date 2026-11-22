@@ -221,13 +221,12 @@ fn signal_before_change(
     end_int: usize,
     preserve: Option<&mut usize>,
 ) -> R {
-    let count = it.specpdl_index();
-    let depth = it.root_depth();
     // The markers the body creates live only in Rust locals while the
-    // hooks run (C: on the conservatively scanned stack); root them.
-    let r = signal_before_change_body(it, start_int, end_int, preserve);
-    it.pop_roots_to(depth);
-    it.unwind_result(count, r)?;
+    // hooks run (C: on the conservatively scanned stack); the body roots
+    // them as it makes them, and this scope drops the roots.
+    it.with_unwind(|it| {
+        it.with_root_scope(|it| signal_before_change_body(it, start_int, end_int, preserve))
+    })?;
     Ok(())
 }
 
@@ -360,9 +359,7 @@ pub fn signal_after_change(it: &mut Interp, charpos: usize, lendel: usize, lenin
     if !it.global(g().combine_after_change_list).is_nil() {
         f_combine_after_change_execute(it, &[])?;
     }
-    let count = it.specpdl_index();
-    let r = signal_after_change_body(it, charpos, lendel, lenins);
-    it.unwind_result(count, r)?;
+    it.with_unwind(|it| signal_after_change_body(it, charpos, lendel, lenins))?;
     Ok(())
 }
 
@@ -854,10 +851,7 @@ pub fn del_range_1(
     let to_byte = cur(it).charpos_to_bytepos(to);
     let deletion = del_range_2(it, from, from_byte, to, to_byte, ret_string)?;
     // DELETION is only in this Rust local while the hooks run: root it.
-    it.push_root(deletion);
-    let r = signal_after_change(it, from, to - from, 0);
-    it.pop_root();
-    r?;
+    it.with_root(deletion, |it| signal_after_change(it, from, to - from, 0))?;
     // C: update_compositions (later).
     Ok(deletion)
 }
@@ -1064,7 +1058,6 @@ fn combine_after_change_execute_1(it: &mut Interp, val: LispObject) {
 
 /// C: `Fcombine_after_change_execute`.
 fn f_combine_after_change_execute(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let count = it.specpdl_index();
     let list = it.global(g().combine_after_change_list);
     if list.is_nil() {
         return Ok(Qnil);
@@ -1076,8 +1069,7 @@ fn f_combine_after_change_execute(it: &mut Interp, _a: &[LispObject]) -> eval::E
         it.set_global(g().combine_after_change_list, Qnil);
         return Ok(Qnil);
     }
-    let r = combine_after_change_execute_body(it, cbuf, list);
-    it.unwind_result(count, r)
+    it.with_unwind(|it| combine_after_change_execute_body(it, cbuf, list))
 }
 
 fn combine_after_change_execute_body(

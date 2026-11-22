@@ -864,48 +864,38 @@ impl Interp {
         where_: LispObject,
     ) -> Result<(), Unwind> {
         let symbol = self.indirect_variable(symbol);
-        let count = self.specpdl_index();
-        self.record_unwind_protect(restore_symbol_trapped_write, symbol);
-        // Avoid recursion.
-        self.heap.symbol_mut(symbol).trapped_write = TrappedWrite::Untrapped;
-        let mut where_ = where_;
-        if where_.is_nil()
-            && operation != Qset_default
-            && operation != Qmakunbound
-            && !self.current_buffer.is_nil()
-        {
-            let cb = self.current_buffer;
-            if f_local_variable_if_set_p(self, &[symbol, cb])? != Qnil {
-                where_ = cb;
-            }
-        }
-        let operation = if operation == Qset_default {
-            Qset
-        } else {
-            operation
-        };
-        let r = (|| -> Result<(), Unwind> {
-            let mut watchers = self.fget(symbol, Qwatchers)?;
-            self.push_root(watchers);
-            while watchers.is_cons() {
-                let watcher = self.heap.car(watchers);
-                let r = self.funcall(&[watcher, symbol, newval, operation, where_]);
-                if let Err(u) = r {
-                    self.pop_root();
-                    return Err(u);
+        self.with_unwind(|it| {
+            it.record_unwind_protect(restore_symbol_trapped_write, symbol);
+            // Avoid recursion.
+            it.heap.symbol_mut(symbol).trapped_write = TrappedWrite::Untrapped;
+            let mut where_ = where_;
+            if where_.is_nil()
+                && operation != Qset_default
+                && operation != Qmakunbound
+                && !it.current_buffer.is_nil()
+            {
+                let cb = it.current_buffer;
+                if f_local_variable_if_set_p(it, &[symbol, cb])? != Qnil {
+                    where_ = cb;
                 }
-                watchers = self.heap.cdr(watchers);
             }
-            self.pop_root();
-            Ok(())
-        })();
-        match r {
-            Ok(()) => {
-                self.unbind_to(count, Qnil)?;
-                Ok(())
-            }
-            Err(u) => Err(self.unwind_unwind(count, u)),
-        }
+            let operation = if operation == Qset_default {
+                Qset
+            } else {
+                operation
+            };
+            let watchers = it.fget(symbol, Qwatchers)?;
+            it.with_root(watchers, |it| {
+                let mut watchers = watchers;
+                while watchers.is_cons() {
+                    let watcher = it.heap.car(watchers);
+                    it.funcall(&[watcher, symbol, newval, operation, where_])?;
+                    watchers = it.heap.cdr(watchers);
+                }
+                Ok(Qnil)
+            })
+        })?;
+        Ok(())
     }
 
     fn set_symbol_trapped_write(
