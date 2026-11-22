@@ -1,4 +1,4 @@
-//! The Phase 2 golden-test harness (CLAUDE.md: differential testing is
+//! The golden-test harness (CLAUDE.md: differential testing is
 //! the test strategy).
 //!
 //! Every `tests/golden/*.el` at the workspace root is a sequence of forms.

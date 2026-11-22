@@ -1,4 +1,5 @@
-//! Batch driver for the Phase 2 evaluator.
+//! The remacs batch driver: every phase crate's primitives wired into
+//! one interpreter (C: `main` in src/emacs.c running the `syms_of_*`).
 //!
 //! ```text
 //! remacs-eval [-Q] [--batch] [-L DIR]... [-l FILE]... [--eval FORM]... [--golden FILE]

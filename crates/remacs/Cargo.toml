@@ -1,0 +1,22 @@
+[package]
+name = "remacs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "The remacs binary: wires every phase crate's primitives into one interpreter, plus the golden differential-test harness."
+
+[lints]
+workspace = true
+
+[dependencies]
+eval = { path = "../eval" }
+lisp-core = { path = "../lisp-core" }
+reader = { path = "../reader" }
+
+[dev-dependencies]
+test-oracle = { path = "../test-oracle" }
+
+[[bin]]
+name = "remacs-eval"
+path = "src/main.rs"
