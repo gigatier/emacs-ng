@@ -153,6 +153,9 @@ pub struct Interp {
     /// C: `garbage_collection_inhibited`, src/alloc.c — while positive,
     /// safepoints do not collect (`inhibit_garbage_collection`).
     pub(crate) gc_inhibited: u32,
+    /// C: `noninteractive_need_newline`, src/xdisp.c — stdout output since
+    /// the last message; batch `message` emits a newline first.
+    pub(crate) noninteractive_need_newline: bool,
     pub out: Output,
 }
 
@@ -181,6 +184,7 @@ impl Interp {
             roots: Vec::new(),
             gc_stress,
             gc_inhibited: 0,
+            noninteractive_need_newline: false,
             out: Output::Stdout(std::io::BufWriter::new(std::io::stdout())),
         };
         crate::errors::syms_of_errors(&mut it);
@@ -189,6 +193,7 @@ impl Interp {
         crate::fns::syms_of_fns(&mut it);
         crate::hash::syms_of_hash(&mut it);
         crate::strfns::syms_of_strfns(&mut it);
+        crate::editfns::syms_of_editfns(&mut it);
         crate::floatfns::syms_of_floatfns(&mut it);
         crate::alloc::syms_of_alloc(&mut it);
         crate::printfns::syms_of_print(&mut it);
@@ -499,6 +504,8 @@ impl Interp {
     // ----------------------------------------------------------------
 
     pub fn write_out(&mut self, bytes: &[u8]) {
+        // C: printchar / strout to stdout in batch set the flag.
+        self.noninteractive_need_newline = true;
         self.out.write_bytes(bytes);
     }
 

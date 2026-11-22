@@ -206,21 +206,14 @@ impl Interp {
     /// `` ` `` becomes U+2018 and `'` becomes U+2019; `grave` leaves them;
     /// `straight` turns `` ` `` into `'`.
     pub fn curve_quotes(&self, s: &str) -> String {
-        let style = self.heap.intern_soft("text-quoting-style");
-        let v = if style.is_nil() {
-            Qnil
+        let style = self.text_quoting_style();
+        if style == Qgrave {
+            s.to_string()
+        } else if style == Qstraight {
+            s.replace('`', "'")
         } else {
-            self.heap.symbol(style).value
-        };
-        let grave = self.heap.intern_soft("grave");
-        let straight = self.heap.intern_soft("straight");
-        if !v.is_nil() && !grave.is_nil() && v == grave {
-            return s.to_string();
+            s.replace('`', "\u{2018}").replace('\'', "\u{2019}")
         }
-        if !v.is_nil() && !straight.is_nil() && v == straight {
-            return s.replace('`', "'");
-        }
-        s.replace('`', "\u{2018}").replace('\'', "\u{2019}")
     }
 
     /// C: `signal_error (s, arg)`, src/eval.c: `(error S . ARG)`, with a

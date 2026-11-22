@@ -40,6 +40,7 @@
 pub mod alloc;
 pub mod data;
 pub mod digest;
+pub mod editfns;
 pub mod errors;
 pub mod eval;
 pub mod filevercmp;
@@ -48,6 +49,7 @@ pub mod fns;
 pub mod hash;
 pub mod interp;
 pub mod lread;
+pub mod printf;
 pub mod printfns;
 pub mod strfns;
 

@@ -2,28 +2,34 @@
 
 ## Current status
 
-**Phase 2 (evaluator) — in progress; core, numbers, hash-table and
-string slices green (2026-11-21).** `crates/eval` evaluates Elisp:
-`eval_sub`, funcall/apply, interpreted closures, dynamic + lexical
-binding, the specpdl, catch/throw, condition-case, handler-bind,
-signals with C's handler search, all of eval.c's special forms, data.c
-with full bignum/float arithmetic, all of floatfns.c, fns.c except its
-buffer-dependent functions (hash tables with C's exact layout and weak
-tables swept by the GC, the string family, base64, md5/sha), and the
+**Phase 2 (evaluator) — in progress; core, numbers, hash-table,
+string and `format` slices green (2026-11-21).** `crates/eval`
+evaluates Elisp: `eval_sub`, funcall/apply, interpreted closures,
+dynamic + lexical binding, the specpdl, catch/throw, condition-case,
+handler-bind, signals with C's handler search, all of eval.c's special
+forms, data.c with full bignum/float arithmetic, all of floatfns.c,
+fns.c except its buffer-dependent functions (hash tables with C's exact
+layout and weak tables swept by the GC, the string family, base64,
+md5/sha), editfns.c's `format`/`format-message`/`message`/`propertize`
+(`styled_format` ported in full, over a C-`printf` emulation), and the
 alloc.c/print.c/lread.c primitives a REPL needs. The golden corpus
-(`tests/golden/*.el`, 9 files, 1069 forms incl. error cases) is
+(`tests/golden/*.el`, 10 files, 1136 forms incl. error cases) is
 **byte-identical** to the 30.2 oracle, also under GC stress
 (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
 reached (Phase 1: 106/106 corpus files byte-identical).
-Size check (2026-11-21): 36.6K lines of Rust against the 40.6K lines
-of C in scope for Phases 0–2 (lisp.h, alloc.c, lread.c, print.c,
-eval.c, data.c, fns.c, floatfns.c, bignum.c); the whole C core is
-559K lines. DEFUN coverage by C file (313 subrs defined; counted by
+Size check (2026-11-21): 21.6K lines of Rust (lisp-core 5.6K, reader
+3.0K, eval 12.8K, test-oracle 0.2K; `find … -name '*.rs' | xargs wc -l`)
+against the 40.6K lines of C in scope for Phases 0–2 (lisp.h, alloc.c,
+lread.c, print.c, eval.c, data.c, fns.c, floatfns.c, bignum.c); the
+whole C core is 559K lines. (Figures of 31.8K–39.3K reported earlier
+the same day were wrong: the shell glob used counted every file twice.) DEFUN coverage by C file (325 subrs defined; counted by
 name against the C `DEFUN`s): eval.c 44/50, data.c 103/120,
 fns.c 98/107, floatfns.c 25/25, alloc.c 15/22, print.c 9/11,
-lread.c 12/20, character.c 7/10 — every gap is listed under "Deferred"
-below with its reason (an earlier figure of 94/107 for fns.c was an
-overcount from a grep that missed multi-line registrations).
+lread.c 12/20, character.c 7/10, editfns.c 11/80 (the rest is
+buffer positions and text), doc.c 1/6 — every gap is listed under
+"Deferred" below with its reason (an earlier figure of 94/107 for
+fns.c was an overcount from a grep that missed multi-line
+registrations).
 **Bootstrap probe:** `byte-run.el` and `backquote.el` load, so `defun`
 and `defmacro` work. `subr.el` stops on keymap construction
 (`make-keymap`, `make-sparse-keymap`, `define-key`,
@@ -31,12 +37,11 @@ and `defmacro` work. `subr.el` stops on keymap construction
 `make-variable-buffer-local`, `format-message`, and the variables
 `system-type`, `emacs-version`, `minibuffer-local-map` — nothing else
 in its load path is missing (measured by stubbing those and reloading).
-Next Phase 2 slices, in order: `format`/`format-message`/`message`
-(editfns.c + doprnt.c); eval.c's `backtrace-*` family (debug-early.el
-is the first file loadup loads); bool-vectors (alloc.c + data.c + the
-`#&` read syntax). Then Phase 3, whose char-tables and buffer-locals
-(with a minimal keymap-construction subset of keymap.c) are what
-`subr.el` needs.
+Next Phase 2 slices, in order: eval.c's `backtrace-*` family
+(debug-early.el is the first file loadup loads); bool-vectors (alloc.c
++ data.c + the `#&` read syntax). Then Phase 3, whose char-tables and
+buffer-locals (with a minimal keymap-construction subset of keymap.c)
+are what `subr.el` needs.
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
   gitignored).
@@ -442,6 +447,36 @@ doublings, interleaved uninterns):
 - [x] character.c: `unibyte-char-to-multibyte multibyte-char-to-unibyte
       char-resolve-modifiers` (`char_resolve_modifier_mask` in lisp-core)
 
+### Ported from editfns.c (the string half) and doc.c
+
+- [x] `styled_format` (`editfns.rs`): the full spec grammar
+      (`%N$`, flags `-+ #0`, width, precision), `%s %S %c %d %i %o %x
+      %X %e %f %g %%`, the retry-as-multibyte loop with cached argument
+      conversions, `binary-as-unsigned`, bignum and float arguments to
+      the integer conversions (incl. the `%d` float truncation and the
+      `double_to_integer` path for huge `%x`), excess-precision zeros
+      (`USEFUL_PRECISION_MAX` = 1022, this platform's long double being
+      double), the `beglen`/prefix/leading-zeros output assembly, quote
+      curving for `format-message`, the `(format "%s" X)` identity
+      shortcut, and text-property propagation from the format string
+      (`discarded[]`/`info[]` translation) and from arguments
+      (`extend_property_ranges`). `printf.rs` emulates the libc
+      conversions (`%.*jd`, `%#.*jo/jx/jX`, `%+ #.*e/f/g` incl. C's `%g`
+      rules, `inf`, unsigned `nan` as Darwin prints it).
+- [x] `format format-message message message-box message-or-box
+      propertize char-to-string byte-to-string string-to-char ngettext
+      char-equal`, doc.c's `text-quoting-style`; variables
+      `binary-as-unsigned text-quoting-style internal--text-quoting-flag
+      standard-display-table case-fold-search inhibit-message
+      last-nonmenu-event use-dialog-box`. Batch `message` writes to
+      stderr exactly like `message_to_stderr` (pending-newline flag set
+      by stdout printing, locale UTF-8 encoding).
+- [x] textprop.c's string subset in lisp-core (`textprop.rs`):
+      `add_text_properties_1` (`add_properties` with its prepend-new /
+      replace-existing order, `interval_has_all_properties`, the C
+      splitting, so `(propertize "a" 'x 1 'y 2)` prints `(x 1 y 2)`),
+      `text_property_list`, `validate_plist`.
+
 ### Ported from alloc.c / print.c / lread.c (REPL needs)
 
 - [x] `cons list vector make-vector make-list make-string make-symbol
@@ -473,9 +508,11 @@ doublings, interleaved uninterns):
 ### Differential coverage
 
 - `crates/eval/tests/golden.rs`: every `tests/golden/*.el` through
-  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 9/9 files
-  identical (special-forms 108 forms, functions 162, data 140, fns 164,
-  printing 69, bignum 99, floatfns 78, hash 140, strings 109).
+  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 10/10
+  files identical (special-forms 108 forms, functions 162, data 140,
+  fns 164, printing 69, bignum 99, floatfns 78, hash 140, strings 109,
+  format 67). For format.el the stderr streams (batch `message`) are
+  identical as well.
 - Two forms were dropped from the corpus because they cannot be
   compared: `(make-closure #'(lambda (x) x) 1)` aborts GNU Emacs
   itself (SIGABRT: `ASIZE` on an interpreted closure's cons
@@ -544,9 +581,26 @@ doublings, interleaved uninterns):
   objects differ from a given Emacs run — as they differ between two
   Emacs runs. Fixnums, floats, bignums, strings and structures of
   those hash identically (corpus-pinned).
-- `compare-strings` with IGNORE-CASE upcases ASCII only: `Fupcase` on a
-  character needs the case tables (casefiddle.c + characters.el,
-  Phase 4). `string-collate-lessp`/`-equalp` implement the build
+- `compare-strings` with IGNORE-CASE and `char-equal` with
+  `case-fold-search` fold ASCII only: `Fupcase`/`downcase` on a
+  character need the case tables (casefiddle.c + characters.el,
+  Phase 4). `case-fold-search` is a plain variable until buffer-locals.
+- `format`'s `%s` width and precision measure columns with
+  `char-width-table` in C (characters.el). Until that table exists
+  (Phase 3) ASCII follows `CHARACTER_WIDTH` exactly (tab 8, controls
+  2, newline 0), C1 controls and raw bytes are 4 (oracle-verified), and
+  every other non-ASCII character counts 1 — wrong for East Asian wide
+  characters (2) and combining marks (0); the corpus avoids them in
+  width/precision specs.
+- `internal--text-quoting-flag` starts as t (C: false, set to t by
+  startup.el before any user code, in batch too), so `text-quoting-style`
+  is `curve` like the running Emacs.
+- `message` does not log to `*Messages*` (no buffers yet). `message-box`
+  returns the text without a dialog, as the batch oracle does.
+- `format` of integers through `%e/%f/%g` converts to double, which is
+  what C does where `long double` is `double` (this platform); on x86-64
+  glibc C would format a long double. `USEFUL_PRECISION_MAX` likewise
+  follows this platform (1022). `string-collate-lessp`/`-equalp` implement the build
   without `__STDC_ISO_10646__` — Darwin's libc does not define it, so
   the reference Emacs on this machine is exactly that: `string-lessp`/
   `string-equal` with LOCALE and IGNORE-CASE ignored (corpus-pinned).

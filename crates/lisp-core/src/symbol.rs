@@ -388,6 +388,16 @@ builtin_symbols! {
     (coding_system_error, Qcoding_system_error, "coding-system-error"),
     (load_suffixes, Qload_suffixes, "load-suffixes"),
     (load_file_rep_suffixes, Qload_file_rep_suffixes, "load-file-rep-suffixes"),
+    (grave, Qgrave, "grave"),
+    (straight, Qstraight, "straight"),
+    (curve, Qcurve, "curve"),
+    (text_quoting_style, Qtext_quoting_style, "text-quoting-style"),
+    (internal__text_quoting_flag, Qinternal__text_quoting_flag, "internal--text-quoting-flag"),
+    (standard_display_table, Qstandard_display_table, "standard-display-table"),
+    (case_fold_search, Qcase_fold_search, "case-fold-search"),
+    (binary_as_unsigned, Qbinary_as_unsigned, "binary-as-unsigned"),
+    (inhibit_message, Qinhibit_message, "inhibit-message"),
+    (propertize, Qpropertize, "propertize"),
 }
 
 /// Number of builtin symbols; the first `N_BUILTIN_SYMBOLS` arena slots

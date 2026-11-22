@@ -30,6 +30,7 @@ mod string;
 mod sxhash;
 mod symbol;
 mod tail;
+mod textprop;
 mod vector;
 
 pub use cons::Cons;
@@ -50,6 +51,7 @@ pub use string::LispString;
 pub use sxhash::{reduce_emacs_uint_to_fixnum, sxhash_reduce};
 pub use symbol::*;
 pub use tail::TailIter;
+pub use textprop::TextPropError;
 pub use vector::{MANY, Subr, UNEVALLED, Vectorlike};
 
 /// The arbitrary-precision integer type behind bignums (pure Rust; C
