@@ -89,8 +89,11 @@ pub fn adjust_markers_for_insert(
 ) {
     let nchars = to - from;
     let nbytes = to_byte - from_byte;
-    let markers = cur(it).text.markers.clone();
-    for marker in markers {
+    // Walk the chain by index: the loop only mutates marker objects, never
+    // the chain itself (C: `for (m = BUF_MARKERS (current_buffer); m; m = m->next)`).
+    let n = cur(it).text.markers.len();
+    for i in 0..n {
+        let marker = cur(it).text.markers[i];
         let Some(m) = it.heap.marker_mut(marker) else {
             continue;
         };
@@ -115,8 +118,11 @@ pub fn adjust_markers_for_delete(
     to: usize,
     to_byte: usize,
 ) {
-    let markers = cur(it).text.markers.clone();
-    for marker in markers {
+    // Walk the chain by index: the loop only mutates marker objects, never
+    // the chain itself (C: `for (m = BUF_MARKERS (current_buffer); m; m = m->next)`).
+    let n = cur(it).text.markers.len();
+    for i in 0..n {
+        let marker = cur(it).text.markers[i];
         let Some(m) = it.heap.marker_mut(marker) else {
             continue;
         };
@@ -148,8 +154,11 @@ fn adjust_markers_for_replace(
     let prev_to_byte = from_byte + old_bytes;
     let diff_chars = new_chars as i64 - old_chars as i64;
     let diff_bytes = new_bytes as i64 - old_bytes as i64;
-    let markers = cur(it).text.markers.clone();
-    for marker in markers {
+    // Walk the chain by index: the loop only mutates marker objects, never
+    // the chain itself (C: `for (m = BUF_MARKERS (current_buffer); m; m = m->next)`).
+    let n = cur(it).text.markers.len();
+    for i in 0..n {
+        let marker = cur(it).text.markers[i];
         let Some(m) = it.heap.marker_mut(marker) else {
             continue;
         };
@@ -174,8 +183,11 @@ fn adjust_markers_bytepos(
     use_gap: bool,
 ) {
     let _ = (from_byte, to_byte, use_gap);
-    let markers = cur(it).text.markers.clone();
-    for marker in markers {
+    // Walk the chain by index: the loop only mutates marker objects, never
+    // the chain itself (C: `for (m = BUF_MARKERS (current_buffer); m; m = m->next)`).
+    let n = cur(it).text.markers.len();
+    for i in 0..n {
+        let marker = cur(it).text.markers[i];
         let charpos = match it.heap.marker(marker) {
             Some(m) => m.charpos,
             None => continue,

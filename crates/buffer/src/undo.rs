@@ -76,9 +76,11 @@ pub fn record_insert(it: &mut Interp, beg: usize, length: usize) {
 /// markers in [FROM, TO] that a deletion will make.
 fn record_marker_adjustments(it: &mut Interp, from: usize, to: usize) {
     prepare_record(it);
-    // C iterates the chain from its head (the newest marker).
-    let markers: Vec<LispObject> = cur(it).text.markers.iter().rev().copied().collect();
-    for marker in markers {
+    // C iterates the chain from its head (the newest marker); the loop
+    // only conses onto the undo list, never touches the chain.
+    let n = cur(it).text.markers.len();
+    for i in (0..n).rev() {
+        let marker = cur(it).text.markers[i];
         let m = match it.heap.marker(marker) {
             Some(m) => *m,
             None => continue,

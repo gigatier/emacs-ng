@@ -135,7 +135,12 @@ pub fn reset_buffer(it: &mut Interp, b: LispObject) {
 pub fn reset_buffer_local_variables(it: &mut Interp, b: LispObject, permanent_too: i32) -> R {
     let fundamental = it.global(g().qs_fundamental);
     let defaults = it.heap.buffer_defaults();
-    let default_slots: Vec<LispObject> = buf(it, defaults).slots.clone();
+    // A stack copy of the defaults (77 handles), not a heap allocation.
+    let default_slots: [LispObject; N_BUFFER_SLOTS] = buf(it, defaults)
+        .slots
+        .as_slice()
+        .try_into()
+        .expect("buffer_defaults has every slot");
     // Reset all (or most) per-buffer variables to their defaults.
     if permanent_too == 1 {
         buf_mut(it, b).set_bvar(BufferSlot::LocalVarAlist, Qnil);
@@ -922,8 +927,9 @@ eval::defsubr! {
                 b.zv = b.zv_byte;
                 b.text.gpt = b.text.gpt_byte;
                 b.pt = b.pt_byte;
-                let markers = b.text.markers.clone();
-                for m in markers {
+                let n = b.text.markers.len();
+                for i in 0..n {
+                    let m = cur(it).text.markers[i];
                     if let Some(m) = it.heap.marker_mut(m) {
                         m.charpos = m.bytepos;
                     }
@@ -1063,8 +1069,9 @@ eval::defsubr! {
                 b.pt = position;
                 b.pt_byte = byte;
             }
-            let markers = cur(it).text.markers.clone();
-            for m in markers {
+            let n = cur(it).text.markers.len();
+            for i in 0..n {
+                let m = cur(it).text.markers[i];
                 let bytepos = it.heap.marker(m).map(|m| m.bytepos).unwrap_or(BEG_BYTE);
                 let (bytepos, charpos) = {
                     let b = cur(it);
