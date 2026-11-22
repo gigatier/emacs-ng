@@ -608,8 +608,8 @@ pub struct Buffer {
     /// C: `local_flags` — which per-buffer variables have a local value
     /// here (indexed by `BufferSlot::local_flag`).
     pub local_flags: [u8; MAX_PER_BUFFER_VARS],
-    /// C: `base_buffer` — `Qnil` for an ordinary buffer.
-    pub base_buffer: LispObject,
+    /// C: `base_buffer` — `None` for an ordinary buffer.
+    pub base_buffer: Option<LispObject>,
     /// C: `indirections`.
     pub indirections: i32,
     /// C: `window_count`.
@@ -656,7 +656,7 @@ impl Buffer {
             zv_byte: BEG_BYTE,
             slots: vec![Qnil; N_BUFFER_SLOTS],
             local_flags: [0; MAX_PER_BUFFER_VARS],
-            base_buffer: Qnil,
+            base_buffer: None,
             indirections: 0,
             window_count: 0,
             last_window_start: 1,

@@ -1130,13 +1130,17 @@ impl Heap {
                             // binding; then mark where, valcell, defcell.
                             Redirect::Localized(idx) => {
                                 let where_ = self.blvs[idx.0 as usize].where_;
-                                if self.buffer(where_).is_some_and(|b| !b.is_live()) {
+                                if where_
+                                    .is_some_and(|w| self.buffer(w).is_some_and(|b| !b.is_live()))
+                                {
                                     let sym = LispObject::from_symbol_index(sidx);
                                     self.swap_in_global_binding(sym);
                                 }
                                 let blv = self.blvs[idx.0 as usize];
                                 worklist.push(value);
-                                worklist.push(blv.where_);
+                                if let Some(w) = blv.where_ {
+                                    worklist.push(w);
+                                }
                                 worklist.push(blv.valcell);
                                 worklist.push(blv.defcell);
                             }
@@ -1166,7 +1170,9 @@ impl Heap {
                                 // (markers are weak, see
                                 // unchain_dead_markers).
                                 worklist.extend_from_slice(&b.slots);
-                                worklist.push(b.base_buffer);
+                                if let Some(base) = b.base_buffer {
+                                    worklist.push(base);
+                                }
                                 continue;
                             }
                             Vectorlike::Marker(m) => {
@@ -1174,7 +1180,9 @@ impl Heap {
                                 // all (a live buffer is kept by
                                 // Vbuffer_alist); marking the buffer is
                                 // harmless and keeps the handle valid.
-                                worklist.push(m.buffer);
+                                if let Some(b) = m.buffer {
+                                    worklist.push(b);
+                                }
                                 continue;
                             }
                             _ => {}
@@ -1244,7 +1252,7 @@ impl Heap {
             local_if_set: false,
             found: false,
             fwd,
-            where_: LispObject::NIL,
+            where_: None,
             defcell: tem,
             valcell: tem,
         });
@@ -1313,7 +1321,7 @@ impl Heap {
         }
         // Indicate that the global binding is set up now.
         let b = &mut self.blvs[idx.0 as usize];
-        b.where_ = LispObject::NIL;
+        b.where_ = None;
         b.found = false;
     }
 

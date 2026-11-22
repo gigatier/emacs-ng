@@ -135,7 +135,7 @@ impl Heap {
                         return Ok(match self.marker(o2) {
                             Some(m2) => {
                                 m1.buffer == m2.buffer
-                                    && (m1.buffer.is_nil() || m1.bytepos == m2.bytepos)
+                                    && (m1.buffer.is_none() || m1.bytepos == m2.bytepos)
                             }
                             None => false,
                         });

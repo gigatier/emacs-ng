@@ -29,15 +29,11 @@ eval::defsubr! {
 /// C: `unchain_marker` — remove MARKER from its buffer's chain and make
 /// it point nowhere.
 pub fn unchain_marker(it: &mut Interp, marker: LispObject) {
-    let b = match it.heap.marker(marker) {
-        Some(m) => m.buffer,
-        None => return,
-    };
-    if b.is_nil() {
+    let Some(b) = it.heap.marker(marker).and_then(|m| m.buffer) else {
         return;
-    }
+    };
     if let Some(m) = it.heap.marker_mut(marker) {
-        m.buffer = Qnil;
+        m.buffer = None;
     }
     if let Some(buffer) = it.heap.buffer_mut(b)
         && let Some(i) = buffer.text.markers.iter().rposition(|&x| x == marker)
@@ -55,15 +51,15 @@ pub fn attach_marker(
     charpos: usize,
     bytepos: usize,
 ) {
-    let old = it.heap.marker(marker).map(|m| m.buffer).unwrap_or(Qnil);
+    let old = it.heap.marker(marker).and_then(|m| m.buffer);
     {
         let m = it.heap.marker_mut(marker).expect("marker");
         m.charpos = charpos;
         m.bytepos = bytepos;
     }
-    if old != b {
+    if old != Some(b) {
         unchain_marker(it, marker);
-        it.heap.marker_mut(marker).expect("marker").buffer = b;
+        it.heap.marker_mut(marker).expect("marker").buffer = Some(b);
         // C: m->next = BUF_MARKERS (b); BUF_MARKERS (b) = m — newest at
         // the head, which is the end of our vector.
         buf_mut(it, b).text.markers.push(marker);
@@ -101,11 +97,11 @@ pub fn set_marker_internal(
     let pos_marker = it.heap.marker(position).copied();
     // Set MARKER to point nowhere if BUFFER is dead, or POSITION is nil
     // or a marker points to nowhere.
-    if position.is_nil() || pos_marker.is_some_and(|m| m.buffer.is_nil()) || b.is_nil() {
+    if position.is_nil() || pos_marker.is_some_and(|m| m.buffer.is_none()) || b.is_nil() {
         unchain_marker(it, marker);
     } else if let Some(pm) = pos_marker
-        && pm.buffer == b
-        && it.heap.marker(marker).expect("marker").buffer == b
+        && pm.buffer == Some(b)
+        && it.heap.marker(marker).expect("marker").buffer == Some(b)
     {
         // Optimize the special case where we are copying the position of
         // an existing marker, and MARKER is already in the same buffer.
@@ -132,7 +128,7 @@ pub fn set_marker_internal(
         // Don't believe BYTEPOS if it comes from a different buffer, since
         // that buffer might have a very different correspondence between
         // character and byte positions.
-        if !pos_marker.is_some_and(|pm| pm.buffer == b) {
+        if !pos_marker.is_some_and(|pm| pm.buffer == Some(b)) {
             bytepos = None;
         }
         let bytepos = match bytepos {
@@ -179,7 +175,10 @@ pub fn detach_marker(it: &mut Interp, marker: LispObject) {
 
 /// C: `Fmarker_buffer`.
 pub fn marker_buffer(it: &Interp, marker: LispObject) -> LispObject {
-    it.heap.marker(marker).map(|m| m.buffer).unwrap_or(Qnil)
+    it.heap
+        .marker(marker)
+        .and_then(|m| m.buffer)
+        .unwrap_or(Qnil)
 }
 
 eval::defsubr! {
@@ -196,7 +195,7 @@ eval::defsubr! {
     fn f_marker_position(it, marker) -> eval::EvalResult {
         check_marker(it, marker)?;
         let m = *it.heap.marker(marker).expect("marker");
-        Ok(if m.buffer.is_nil() {
+        Ok(if m.buffer.is_none() {
             Qnil
         } else {
             fix(m.charpos)

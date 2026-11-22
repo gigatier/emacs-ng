@@ -12,9 +12,9 @@ use crate::vector::Vectorlike;
 /// [`crate::buffer::BufferText::markers`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Marker {
-    /// C: `buffer` — the buffer this marker points into, or `Qnil` when
-    /// it points nowhere (C: a null pointer).
-    pub buffer: LispObject,
+    /// C: `buffer` — the buffer this marker points into; `None` when it
+    /// points nowhere (C: a null pointer).
+    pub buffer: Option<LispObject>,
     /// C: `charpos` — the character position.
     pub charpos: usize,
     /// C: `bytepos` — the byte position.
@@ -30,7 +30,7 @@ impl Default for Marker {
     /// C: `Fmake_marker` — points nowhere.
     fn default() -> Self {
         Marker {
-            buffer: LispObject::NIL,
+            buffer: None,
             charpos: 0,
             bytepos: 0,
             insertion_type: false,

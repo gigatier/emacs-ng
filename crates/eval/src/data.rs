@@ -286,7 +286,7 @@ impl Interp {
     pub fn swap_in_symval_forwarding(&mut self, sym: LispObject, idx: BlvIdx) {
         let blv = *self.heap.blv(idx);
         let cb = self.current_buffer;
-        if blv.where_.is_nil() || blv.where_ != cb {
+        if blv.where_ != Some(cb) {
             // Unload the previously loaded binding.
             if blv.fwd.is_some() {
                 let v = self.heap.simple_fwd_value(sym);
@@ -306,7 +306,7 @@ impl Interp {
             // Load the new binding.
             {
                 let b = self.heap.blv_mut(idx);
-                b.where_ = cb;
+                b.where_ = Some(cb);
                 b.found = found;
                 b.valcell = tem1;
             }
@@ -382,7 +382,7 @@ impl Interp {
                 Redirect::PlainVal => return Ok(false),
                 Redirect::Localized(idx) => {
                     let blv = *self.heap.blv(idx);
-                    if blv.where_ == buf {
+                    if blv.where_ == Some(buf) {
                         // The binding is already loaded.
                         return Ok(blv.found);
                     }
@@ -635,7 +635,7 @@ impl Interp {
                     // is loaded, or if it's a Lisp_Buffer_Local_Value and
                     // the default binding is loaded, the loaded binding may
                     // be the wrong one.
-                    if blv.where_ != where_ || blv.valcell == blv.defcell {
+                    if blv.where_ != Some(where_) || blv.valcell == blv.defcell {
                         // The currently loaded binding is not necessarily
                         // valid. We need to unload it, and choose a new
                         // binding. Write out `realvalue' to the old loaded
@@ -653,7 +653,7 @@ impl Interp {
                         let mut tem1 = self.assq_no_quit(sym, alist);
                         {
                             let b = self.heap.blv_mut(idx);
-                            b.where_ = where_;
+                            b.where_ = Some(where_);
                             b.found = true;
                         }
                         if tem1.is_nil() {
@@ -1213,7 +1213,7 @@ impl Interp {
     /// nowhere.
     pub fn marker_position(&mut self, marker: LispObject) -> Result<usize, Unwind> {
         let m = *self.heap.marker(marker).expect("marker");
-        if m.buffer.is_nil() {
+        if m.buffer.is_none() {
             return Err(self.error("Marker does not point anywhere"));
         }
         Ok(m.charpos)
@@ -1222,7 +1222,7 @@ impl Interp {
     /// C: `marker_byte_position`.
     pub fn marker_byte_position(&mut self, marker: LispObject) -> Result<usize, Unwind> {
         let m = *self.heap.marker(marker).expect("marker");
-        if m.buffer.is_nil() {
+        if m.buffer.is_none() {
             return Err(self.error("Marker does not point anywhere"));
         }
         Ok(m.bytepos)
@@ -2539,7 +2539,7 @@ crate::defsubr! {
                         return Ok(it.current_buffer);
                     }
                     let blv = *it.heap.blv(idx);
-                    return Ok(if blv.found { blv.where_ } else { Qnil });
+                    return Ok(blv.where_.filter(|_| blv.found).unwrap_or(Qnil));
                 }
             }
         }
@@ -2622,7 +2622,7 @@ crate::defsubr! {
                 it.call2(message, fmt, name)?;
             }
             let blv = *it.heap.blv(idx);
-            if it.heap.is_buffer(blv.where_) && blv.where_ == cb {
+            if blv.where_ == Some(cb) {
                 // Make sure the current value is permanently recorded, if it's
                 // the default value.
                 it.heap.swap_in_global_binding(sym);
@@ -2692,7 +2692,7 @@ crate::defsubr! {
         // If the symbol is set up with the current buffer's binding loaded,
         // recompute its value. We have to do it now, or else forwarded objects
         // won't work right.
-        if it.heap.blv(idx).where_ == cb {
+        if it.heap.blv(idx).where_ == Some(cb) {
             it.heap.swap_in_global_binding(sym);
         }
         Ok(variable)

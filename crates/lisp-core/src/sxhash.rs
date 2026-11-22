@@ -126,16 +126,12 @@ impl Heap {
                 Vectorlike::Marker(m) => {
                     // C: sxhash_combine ((intptr_t) buffer, bytepos) — a
                     // null buffer contributes 0.
-                    let bytepos = if m.buffer.is_nil() {
+                    let bytepos = if m.buffer.is_none() {
                         0
                     } else {
                         m.bytepos as u64
                     };
-                    let buf = if m.buffer.is_nil() {
-                        0
-                    } else {
-                        m.buffer.xhash()
-                    };
+                    let buf = m.buffer.map_or(0, |b| b.xhash());
                     sxhash_combine(buf, bytepos)
                 }
                 // Others are 'equal' if they are 'eq', so take their

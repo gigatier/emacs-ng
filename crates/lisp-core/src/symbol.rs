@@ -72,8 +72,9 @@ pub struct Blv {
     /// into (a `DEFVAR_LISP`/`INT`/`BOOL` made buffer-local); never
     /// `BufferObj`.
     pub fwd: Option<Fwd>,
-    /// C: `where` — the buffer whose binding is loaded, or nil.
-    pub where_: LispObject,
+    /// C: `where` — the buffer whose binding is loaded; `None` when the
+    /// default binding is loaded.
+    pub where_: Option<LispObject>,
     /// C: `defcell` — `(SYMBOL . DEFAULT-VALUE)`.
     pub defcell: LispObject,
     /// C: `valcell` — the cons from `where`'s `local_var_alist`, or

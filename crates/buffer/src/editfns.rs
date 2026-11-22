@@ -143,7 +143,7 @@ fn region_limit(it: &mut Interp, beginningp: bool) -> eval::EvalResult {
     }
     let mark = cur(it).bvar(BufferSlot::Mark);
     let m = match it.heap.marker(mark) {
-        Some(m) if !m.buffer.is_nil() => m.charpos as i64,
+        Some(m) if m.buffer.is_some() => m.charpos as i64,
         _ => return Err(it.error("The mark is not set now, so there is no region")),
     };
     // Clip to the current narrowing (bug#11770).

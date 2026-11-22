@@ -155,7 +155,7 @@ pub fn reset_buffer_local_variables(it: &mut Interp, b: LispObject, permanent_to
             // Need not do anything if some other buffer's binding is now
             // cached.
             if let Redirect::Localized(idx) = it.heap.symbol(local_var).redirect
-                && it.heap.blv(idx).where_ == b
+                && it.heap.blv(idx).where_ == Some(b)
             {
                 // Symbol is set up for this buffer's old local value: swap
                 // it out!
@@ -411,7 +411,7 @@ eval::defsubr! {
     S_BUFFER_BASE_BUFFER = "buffer-base-buffer", min 0;
     fn f_buffer_base_buffer(it, buffer) -> eval::EvalResult {
         let b = it.decode_buffer(buffer)?;
-        Ok(buf(it, b).base_buffer)
+        Ok(buf(it, b).base_buffer.unwrap_or(Qnil))
     }
 }
 
@@ -670,7 +670,7 @@ eval::defsubr! {
         let markers = std::mem::take(&mut buf_mut(it, buffer).text.markers);
         for m in markers {
             if let Some(m) = it.heap.marker_mut(m) {
-                m.buffer = Qnil;
+                m.buffer = None;
             }
         }
         // Reset the local variables, so that this buffer's local values

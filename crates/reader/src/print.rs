@@ -314,17 +314,15 @@ impl<'h> Printer<'h> {
                             }),
                             Vectorlike::Marker(m) => Kind::Marker(
                                 m.insertion_type,
-                                if m.buffer.is_nil() {
-                                    None
-                                } else {
-                                    Some((
+                                m.buffer.map(|buf| {
+                                    (
                                         m.charpos,
                                         self.heap
-                                            .buffer(m.buffer)
+                                            .buffer(buf)
                                             .map(|b| b.bvar(lisp_core::BufferSlot::Name))
                                             .unwrap_or(LispObject::NIL),
-                                    ))
-                                },
+                                    )
+                                }),
                             ),
                         };
                         match kind {

@@ -218,13 +218,13 @@ impl Interp {
                                 // C: markers without a buffer sort first;
                                 // then by buffer, then by position.
                                 let (ma, mb) = (*ma, *mb);
-                                if ma.buffer.is_nil() {
-                                    return Ok(if mb.buffer.is_nil() { 0 } else { -1 });
-                                }
-                                if mb.buffer.is_nil() {
-                                    return Ok(1);
-                                }
-                                let cmp = self.value_cmp(ma.buffer, mb.buffer, maxdepth - 1)?;
+                                let (ba, bb) = match (ma.buffer, mb.buffer) {
+                                    (None, None) => return Ok(0),
+                                    (None, Some(_)) => return Ok(-1),
+                                    (Some(_), None) => return Ok(1),
+                                    (Some(ba), Some(bb)) => (ba, bb),
+                                };
+                                let cmp = self.value_cmp(ba, bb, maxdepth - 1)?;
                                 if cmp != 0 {
                                     return Ok(cmp);
                                 }

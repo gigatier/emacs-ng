@@ -281,7 +281,7 @@ fn signal_before_change_body(
             fallback
         } else {
             match it.heap.marker(marker) {
-                Some(m) if !m.buffer.is_nil() => fix(m.charpos),
+                Some(m) if m.buffer.is_some() => fix(m.charpos),
                 _ => Qnil,
             }
         }
