@@ -239,14 +239,17 @@ pub fn reset_buffer_local_variables(it: &mut Interp, b: LispObject, permanent_to
     Ok(())
 }
 
-/// C: `Fkill_all_local_variables`.
-fn f_kill_all_local_variables(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    it.run_hook(Qchange_major_mode_hook)?;
-    // Actually eliminate all local bindings of this buffer.
-    let cb = it.current_buffer;
-    reset_buffer_local_variables(it, cb, if a[0].is_nil() { 0 } else { 2 })?;
-    // C: bset_update_mode_line (redisplay).
-    Ok(Qnil)
+eval::defsubr! {
+    /// C: `Fkill_all_local_variables`.
+    S_KILL_ALL_LOCAL_VARIABLES = "kill-all-local-variables", min 0;
+    fn f_kill_all_local_variables(it, kill_permanent) -> eval::EvalResult {
+        it.run_hook(Qchange_major_mode_hook)?;
+        // Actually eliminate all local bindings of this buffer.
+        let cb = it.current_buffer;
+        reset_buffer_local_variables(it, cb, if kill_permanent.is_nil() { 0 } else { 2 })?;
+        // C: bset_update_mode_line (redisplay).
+        Ok(Qnil)
+    }
 }
 
 /// C: `Fget_buffer_create`.
@@ -299,91 +302,117 @@ pub fn get_buffer_create(
     Ok(buffer)
 }
 
-/// C: `Fgenerate_new_buffer_name`.
-fn f_generate_new_buffer_name(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (name, ignore) = (a[0], a[1]);
-    it.check_string(name)?;
-    if (!ignore.is_nil() && it.string_equal(name, ignore)? != Qnil)
-        || get_buffer(it, name)?.is_nil()
-    {
-        return Ok(name);
-    }
-    let genbase = if it.heap.string(name).bytes().first() != Some(&b' ') {
-        // See bug#1229.
-        name
-    } else {
-        // C: get_random () % 1000000 — necessarily unreproducible.
-        let r = std::collections::hash_map::RandomState::new()
-            .build_hasher()
-            .finish()
-            % 1_000_000;
-        let suffix = it.heap.make_string(&format!("-{r}"));
-        let candidate = it.concat_to_string(&[name, suffix])?;
-        if get_buffer(it, candidate)?.is_nil() {
-            return Ok(candidate);
-        }
-        candidate
-    };
-    let mut count: i64 = 2;
-    loop {
-        let suffix = it.heap.make_string(&format!("<{count}>"));
-        let gentemp = it.concat_to_string(&[genbase, suffix])?;
-        if (!ignore.is_nil() && it.string_equal(gentemp, ignore)? != Qnil)
-            || get_buffer(it, gentemp)?.is_nil()
+eval::defsubr! {
+    /// C: `Fgenerate_new_buffer_name`.
+    S_GENERATE_NEW_BUFFER_NAME = "generate-new-buffer-name", min 1;
+    fn f_generate_new_buffer_name(it, name, ignore) -> eval::EvalResult {
+        it.check_string(name)?;
+        if (!ignore.is_nil() && it.string_equal(name, ignore)? != Qnil)
+            || get_buffer(it, name)?.is_nil()
         {
-            return Ok(gentemp);
+            return Ok(name);
         }
-        count += 1;
+        let genbase = if it.heap.string(name).bytes().first() != Some(&b' ') {
+            // See bug#1229.
+            name
+        } else {
+            // C: get_random () % 1000000 — necessarily unreproducible.
+            let r = std::collections::hash_map::RandomState::new()
+                .build_hasher()
+                .finish()
+                % 1_000_000;
+            let suffix = it.heap.make_string(&format!("-{r}"));
+            let candidate = it.concat_to_string(&[name, suffix])?;
+            if get_buffer(it, candidate)?.is_nil() {
+                return Ok(candidate);
+            }
+            candidate
+        };
+        let mut count: i64 = 2;
+        loop {
+            let suffix = it.heap.make_string(&format!("<{count}>"));
+            let gentemp = it.concat_to_string(&[genbase, suffix])?;
+            if (!ignore.is_nil() && it.string_equal(gentemp, ignore)? != Qnil)
+                || get_buffer(it, gentemp)?.is_nil()
+            {
+                return Ok(gentemp);
+            }
+            count += 1;
+        }
     }
 }
 
-/// C: `Fbuffer_live_p`.
-fn f_buffer_live_p(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    Ok(bool_to_lisp(it.heap.is_live_buffer(a[0])))
-}
-
-/// C: `Fbuffer_list` — the frame-specific ordering arrives with frames.
-fn f_buffer_list(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let mut out = Vec::new();
-    let mut tail = it.heap.buffer_alist();
-    while tail.is_cons() {
-        let elt = it.heap.car(tail);
-        out.push(it.heap.cdr(elt));
-        tail = it.heap.cdr(tail);
+eval::defsubr! {
+    /// C: `Fbuffer_live_p`.
+    S_BUFFER_LIVE_P = "buffer-live-p", min 1;
+    fn f_buffer_live_p(it, object) -> eval::EvalResult {
+        Ok(bool_to_lisp(it.heap.is_live_buffer(object)))
     }
-    Ok(it.heap.list(&out))
 }
 
-fn f_get_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    get_buffer(it, a[0])
+eval::defsubr! {
+    /// C: `Fbuffer_list` — the frame-specific ordering arrives with frames.
+    S_BUFFER_LIST = "buffer-list", min 0;
+    fn f_buffer_list(it, _frame) -> eval::EvalResult {
+        let mut out = Vec::new();
+        let mut tail = it.heap.buffer_alist();
+        while tail.is_cons() {
+            let elt = it.heap.car(tail);
+            out.push(it.heap.cdr(elt));
+            tail = it.heap.cdr(tail);
+        }
+        Ok(it.heap.list(&out))
+    }
 }
 
-fn f_get_buffer_create(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    get_buffer_create(it, a[0], a[1])
+eval::defsubr! {
+    S_GET_BUFFER = "get-buffer", min 1;
+    fn f_get_buffer(it, buffer_or_name) -> eval::EvalResult {
+        get_buffer(it, buffer_or_name)
+    }
 }
 
-/// C: `Fbuffer_name`.
-fn f_buffer_name(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let b = it.decode_buffer(a[0])?;
-    Ok(buf(it, b).bvar(BufferSlot::Name))
+eval::defsubr! {
+    S_GET_BUFFER_CREATE = "get-buffer-create", min 1;
+    fn f_get_buffer_create(it, buffer_or_name, inhibit_buffer_hooks) -> eval::EvalResult {
+        get_buffer_create(it, buffer_or_name, inhibit_buffer_hooks)
+    }
 }
 
-/// C: `Fbuffer_last_name`.
-fn f_buffer_last_name(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let b = it.decode_buffer(a[0])?;
-    Ok(buf(it, b).bvar(BufferSlot::LastName))
+eval::defsubr! {
+    /// C: `Fbuffer_name`.
+    S_BUFFER_NAME = "buffer-name", min 0;
+    fn f_buffer_name(it, buffer) -> eval::EvalResult {
+        let b = it.decode_buffer(buffer)?;
+        Ok(buf(it, b).bvar(BufferSlot::Name))
+    }
 }
 
-/// C: `Fbuffer_file_name`.
-fn f_buffer_file_name(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let b = it.decode_buffer(a[0])?;
-    Ok(buf(it, b).bvar(BufferSlot::Filename))
+eval::defsubr! {
+    /// C: `Fbuffer_last_name`.
+    S_BUFFER_LAST_NAME = "buffer-last-name", min 0;
+    fn f_buffer_last_name(it, buffer) -> eval::EvalResult {
+        let b = it.decode_buffer(buffer)?;
+        Ok(buf(it, b).bvar(BufferSlot::LastName))
+    }
 }
 
-/// C: `Fbuffer_base_buffer`.
-fn f_buffer_base_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let b = it.decode_buffer(a[0])?;
-    Ok(buf(it, b).base_buffer)
+eval::defsubr! {
+    /// C: `Fbuffer_file_name`.
+    S_BUFFER_FILE_NAME = "buffer-file-name", min 0;
+    fn f_buffer_file_name(it, buffer) -> eval::EvalResult {
+        let b = it.decode_buffer(buffer)?;
+        Ok(buf(it, b).bvar(BufferSlot::Filename))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fbuffer_base_buffer`.
+    S_BUFFER_BASE_BUFFER = "buffer-base-buffer", min 0;
+    fn f_buffer_base_buffer(it, buffer) -> eval::EvalResult {
+        let b = it.decode_buffer(buffer)?;
+        Ok(buf(it, b).base_buffer)
+    }
 }
 
 /// C: `Fbuffer_modified_p`.
@@ -400,117 +429,139 @@ pub fn buffer_modified_p(it: &Interp, b: LispObject) -> LispObject {
     }
 }
 
-fn f_buffer_modified_p(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let b = it.decode_buffer(a[0])?;
-    Ok(buffer_modified_p(it, b))
-}
-
-/// C: `Fforce_mode_line_update` — redisplay bookkeeping only.
-fn f_force_mode_line_update(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let all = a[0];
-    if !all.is_nil() {
-        cur_mut(it).prevent_redisplay_optimizations_p = true;
+eval::defsubr! {
+    S_BUFFER_MODIFIED_P = "buffer-modified-p", min 0;
+    fn f_buffer_modified_p(it, buffer) -> eval::EvalResult {
+        let b = it.decode_buffer(buffer)?;
+        Ok(buffer_modified_p(it, b))
     }
-    // C: else if the buffer is shown in a window (none yet).
-    Ok(all)
 }
 
-/// C: `Frestore_buffer_modified_p`. File locking arrives with files.
-fn f_restore_buffer_modified_p(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let flag = a[0];
-    let b = cur_mut(it);
-    if flag.is_nil() {
-        // This unavoidably sets recent-auto-save-p to nil.
-        b.text.save_modiff = b.text.modiff;
-    } else {
-        // If SAVE_MODIFF == auto_save_modified == MODIFF, we can either
-        // decrease SAVE_MODIFF and auto_save_modified or increase MODIFF.
-        if b.text.save_modiff >= b.text.modiff {
-            b.text.save_modiff = modiff_incr(&mut b.text.modiff, 1);
+eval::defsubr! {
+    /// C: `Fforce_mode_line_update` — redisplay bookkeeping only.
+    S_FORCE_MODE_LINE_UPDATE = "force-mode-line-update", min 0;
+    fn f_force_mode_line_update(it, all) -> eval::EvalResult {
+        if !all.is_nil() {
+            cur_mut(it).prevent_redisplay_optimizations_p = true;
         }
-        if flag == Qautosaved {
-            b.auto_save_modified = b.text.modiff;
-        }
+        // C: else if the buffer is shown in a window (none yet).
+        Ok(all)
     }
-    Ok(flag)
 }
 
-/// C: `Fset_buffer_modified_p`.
-fn f_set_buffer_modified_p(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    f_restore_buffer_modified_p(it, a)?;
-    f_force_mode_line_update(it, &[Qnil])
-}
-
-/// C: `Fbuffer_modified_tick`.
-fn f_buffer_modified_tick(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let b = it.decode_buffer(a[0])?;
-    Ok(LispObject::from_fixnum(buf(it, b).text.modiff))
-}
-
-/// C: `Finternal__set_buffer_modified_tick`.
-fn f_internal_set_buffer_modified_tick(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let tick = it.check_fixnum(a[0])?;
-    let b = it.decode_buffer(a[1])?;
-    buf_mut(it, b).text.modiff = tick;
-    Ok(Qnil)
-}
-
-/// C: `Fbuffer_chars_modified_tick`.
-fn f_buffer_chars_modified_tick(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let b = it.decode_buffer(a[0])?;
-    Ok(LispObject::from_fixnum(buf(it, b).text.chars_modiff))
-}
-
-/// C: `Frename_buffer`.
-fn f_rename_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (mut newname, unique) = (a[0], a[1]);
-    let requestedname = newname;
-    let oldname = cur(it).bvar(BufferSlot::Name);
-    it.check_string(newname)?;
-    if it.heap.string(newname).nchars() == 0 {
-        return Err(it.error("Empty string is invalid as a buffer name"));
-    }
-    let tem = get_buffer(it, newname)?;
-    if !tem.is_nil() {
-        // Don't short-circuit if UNIQUE is t. That is a useful way to
-        // rename the buffer automatically so you can create another
-        // with the original name. It makes UNIQUE equivalent to
-        // (rename-buffer (generate-new-buffer-name NEWNAME)).
-        if unique.is_nil() && tem == it.current_buffer {
-            return Ok(oldname);
-        }
-        if !unique.is_nil() {
-            newname = f_generate_new_buffer_name(it, &[newname, oldname])?;
-        } else {
-            let n = String::from_utf8_lossy(it.heap.string(newname).bytes()).into_owned();
-            return Err(it.error(&format!("Buffer name `{n}' is in use")));
-        }
-    }
-    let cur_buf = it.current_buffer;
-    {
+eval::defsubr! {
+    /// C: `Frestore_buffer_modified_p`. File locking arrives with files.
+    S_RESTORE_BUFFER_MODIFIED_P = "restore-buffer-modified-p", min 1;
+    fn f_restore_buffer_modified_p(it, flag) -> eval::EvalResult {
         let b = cur_mut(it);
-        b.set_bvar(BufferSlot::LastName, oldname);
-        b.set_bvar(BufferSlot::Name, newname);
+        if flag.is_nil() {
+            // This unavoidably sets recent-auto-save-p to nil.
+            b.text.save_modiff = b.text.modiff;
+        } else {
+            // If SAVE_MODIFF == auto_save_modified == MODIFF, we can either
+            // decrease SAVE_MODIFF and auto_save_modified or increase MODIFF.
+            if b.text.save_modiff >= b.text.modiff {
+                b.text.save_modiff = modiff_incr(&mut b.text.modiff, 1);
+            }
+            if flag == Qautosaved {
+                b.auto_save_modified = b.text.modiff;
+            }
+        }
+        Ok(flag)
     }
-    let alist = it.heap.buffer_alist();
-    let cell = it.frassq(cur_buf, alist)?;
-    if cell.is_cons() {
-        it.heap.set_car(cell, newname);
+}
+
+eval::defsubr! {
+    /// C: `Fset_buffer_modified_p`.
+    S_SET_BUFFER_MODIFIED_P = "set-buffer-modified-p", min 1;
+    fn f_set_buffer_modified_p(it, flag) -> eval::EvalResult {
+        f_restore_buffer_modified_p(it, &[flag])?;
+        f_force_mode_line_update(it, &[Qnil])
     }
-    let (filename, autosave) = {
-        let b = cur(it);
-        (
-            b.bvar(BufferSlot::Filename),
-            b.bvar(BufferSlot::AutoSaveFileName),
-        )
-    };
-    if filename.is_nil() && !autosave.is_nil() {
-        it.call0(Qrename_auto_save_file)?;
+}
+
+eval::defsubr! {
+    /// C: `Fbuffer_modified_tick`.
+    S_BUFFER_MODIFIED_TICK = "buffer-modified-tick", min 0;
+    fn f_buffer_modified_tick(it, buffer) -> eval::EvalResult {
+        let b = it.decode_buffer(buffer)?;
+        Ok(LispObject::from_fixnum(buf(it, b).text.modiff))
     }
-    run_buffer_list_update_hook(it, cur_buf)?;
-    it.call2(Quniquify__rename_buffer_advice, requestedname, unique)?;
-    // Refetch since that last call may have done GC.
-    Ok(cur(it).bvar(BufferSlot::Name))
+}
+
+eval::defsubr! {
+    /// C: `Finternal__set_buffer_modified_tick`.
+    S_INTERNAL_SET_BUFFER_MODIFIED_TICK = "internal--set-buffer-modified-tick", min 1;
+    fn f_internal_set_buffer_modified_tick(it, arg0, buffer) -> eval::EvalResult {
+        let tick = it.check_fixnum(arg0)?;
+        let b = it.decode_buffer(buffer)?;
+        buf_mut(it, b).text.modiff = tick;
+        Ok(Qnil)
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fbuffer_chars_modified_tick`.
+    S_BUFFER_CHARS_MODIFIED_TICK = "buffer-chars-modified-tick", min 0;
+    fn f_buffer_chars_modified_tick(it, buffer) -> eval::EvalResult {
+        let b = it.decode_buffer(buffer)?;
+        Ok(LispObject::from_fixnum(buf(it, b).text.chars_modiff))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Frename_buffer`.
+    S_RENAME_BUFFER = "rename-buffer", min 1;
+    fn f_rename_buffer(it, newname, unique) -> eval::EvalResult {
+        let mut newname = newname;
+        let requestedname = newname;
+        let oldname = cur(it).bvar(BufferSlot::Name);
+        it.check_string(newname)?;
+        if it.heap.string(newname).nchars() == 0 {
+            return Err(it.error("Empty string is invalid as a buffer name"));
+        }
+        let tem = get_buffer(it, newname)?;
+        if !tem.is_nil() {
+            // Don't short-circuit if UNIQUE is t. That is a useful way to
+            // rename the buffer automatically so you can create another
+            // with the original name. It makes UNIQUE equivalent to
+            // (rename-buffer (generate-new-buffer-name NEWNAME)).
+            if unique.is_nil() && tem == it.current_buffer {
+                return Ok(oldname);
+            }
+            if !unique.is_nil() {
+                newname = f_generate_new_buffer_name(it, &[newname, oldname])?;
+            } else {
+                let n = String::from_utf8_lossy(it.heap.string(newname).bytes()).into_owned();
+                return Err(it.error(&format!("Buffer name `{n}' is in use")));
+            }
+        }
+        let cur_buf = it.current_buffer;
+        {
+            let b = cur_mut(it);
+            b.set_bvar(BufferSlot::LastName, oldname);
+            b.set_bvar(BufferSlot::Name, newname);
+        }
+        let alist = it.heap.buffer_alist();
+        let cell = it.frassq(cur_buf, alist)?;
+        if cell.is_cons() {
+            it.heap.set_car(cell, newname);
+        }
+        let (filename, autosave) = {
+            let b = cur(it);
+            (
+                b.bvar(BufferSlot::Filename),
+                b.bvar(BufferSlot::AutoSaveFileName),
+            )
+        };
+        if filename.is_nil() && !autosave.is_nil() {
+            it.call0(Qrename_auto_save_file)?;
+        }
+        run_buffer_list_update_hook(it, cur_buf)?;
+        it.call2(Quniquify__rename_buffer_advice, requestedname, unique)?;
+        // Refetch since that last call may have done GC.
+        Ok(cur(it).bvar(BufferSlot::Name))
+    }
 }
 
 /// C: `candidate_buffer`.
@@ -538,101 +589,109 @@ pub fn other_buffer(
     Ok(safe_call0(it, Qget_scratch_buffer_create))
 }
 
-fn f_other_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    other_buffer(it, a[0], a[1], a[2])
+eval::defsubr! {
+    S_OTHER_BUFFER = "other-buffer", min 0;
+    fn f_other_buffer(it, buffer, visible_ok, frame) -> eval::EvalResult {
+        other_buffer(it, buffer, visible_ok, frame)
+    }
 }
 
-/// C: `Fbuffer_enable_undo`.
-fn f_buffer_enable_undo(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let real_buffer = if a[0].is_nil() {
-        it.current_buffer
-    } else {
-        let b = get_buffer(it, a[0])?;
-        if b.is_nil() {
-            return Err(nsberror(it, a[0]));
+eval::defsubr! {
+    /// C: `Fbuffer_enable_undo`.
+    S_BUFFER_ENABLE_UNDO = "buffer-enable-undo", min 0;
+    fn f_buffer_enable_undo(it, buffer) -> eval::EvalResult {
+        let real_buffer = if buffer.is_nil() {
+            it.current_buffer
+        } else {
+            let b = get_buffer(it, buffer)?;
+            if b.is_nil() {
+                return Err(nsberror(it, buffer));
+            }
+            b
+        };
+        let b = buf_mut(it, real_buffer);
+        if b.bvar(BufferSlot::UndoList) == Qt {
+            b.set_bvar(BufferSlot::UndoList, Qnil);
         }
-        b
-    };
-    let b = buf_mut(it, real_buffer);
-    if b.bvar(BufferSlot::UndoList) == Qt {
-        b.set_bvar(BufferSlot::UndoList, Qnil);
+        Ok(Qnil)
     }
-    Ok(Qnil)
 }
 
-/// C: `Fkill_buffer`. Windows, frames, processes, threads, file locks,
-/// indirect buffers and the interactive save query are later phases.
-fn f_kill_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let buffer_or_name = a[0];
-    let buffer = if buffer_or_name.is_nil() {
-        it.current_buffer
-    } else {
-        get_buffer(it, buffer_or_name)?
-    };
-    if buffer.is_nil() {
-        return Err(nsberror(it, buffer_or_name));
-    }
-    // Avoid trouble for buffer already dead.
-    if !it.heap.is_live_buffer(buffer) {
-        return Ok(Qnil);
-    }
-    // Run hooks with the buffer to be killed as the current buffer.
-    {
-        let outcome = it.with_unwind(|it| {
-            record_unwind_protect_excursion(it)?;
-            kill_buffer_run_hooks(it, buffer)
-        })?;
-        if outcome != Qunbound {
-            return Ok(outcome);
+eval::defsubr! {
+    /// C: `Fkill_buffer`. Windows, frames, processes, threads, file locks,
+    /// indirect buffers and the interactive save query are later phases.
+    S_KILL_BUFFER = "kill-buffer", min 0;
+    fn f_kill_buffer(it, buffer_or_name) -> eval::EvalResult {
+        let buffer = if buffer_or_name.is_nil() {
+            it.current_buffer
+        } else {
+            get_buffer(it, buffer_or_name)?
+        };
+        if buffer.is_nil() {
+            return Err(nsberror(it, buffer_or_name));
         }
-    }
-    // If the hooks have killed the buffer, exit now.
-    if !it.heap.is_live_buffer(buffer) {
-        return Ok(Qt);
-    }
-    // Make this buffer not be current. Exit if it is the sole visible
-    // buffer.
-    if buffer == it.current_buffer {
-        let tem = other_buffer(it, buffer, Qnil, Qnil)?;
-        set_buffer(it, tem)?;
-        if buffer == it.current_buffer {
+        // Avoid trouble for buffer already dead.
+        if !it.heap.is_live_buffer(buffer) {
             return Ok(Qnil);
         }
-    }
-    // Now there is no question: we can kill the buffer.
-    // Once the buffer is removed from Vbuffer_alist, its undo_list field
-    // is not traced by the GC in the same way. So set it to nil early.
-    buf_mut(it, buffer).set_bvar(BufferSlot::UndoList, Qnil);
-    // Remove the buffer from the list of all buffers.
-    let alist = it.heap.buffer_alist();
-    let cell = it.frassq(buffer, alist)?;
-    let alist = it.fdelq(cell, alist)?;
-    it.heap.set_buffer_alist(alist);
-    // Unchain all markers of this buffer and leave them pointing nowhere.
-    let markers = std::mem::take(&mut buf_mut(it, buffer).text.markers);
-    for m in markers {
-        if let Some(m) = it.heap.marker_mut(m) {
-            m.buffer = Qnil;
+        // Run hooks with the buffer to be killed as the current buffer.
+        {
+            let outcome = it.with_unwind(|it| {
+                record_unwind_protect_excursion(it)?;
+                kill_buffer_run_hooks(it, buffer)
+            })?;
+            if outcome != Qunbound {
+                return Ok(outcome);
+            }
         }
+        // If the hooks have killed the buffer, exit now.
+        if !it.heap.is_live_buffer(buffer) {
+            return Ok(Qt);
+        }
+        // Make this buffer not be current. Exit if it is the sole visible
+        // buffer.
+        if buffer == it.current_buffer {
+            let tem = other_buffer(it, buffer, Qnil, Qnil)?;
+            set_buffer(it, tem)?;
+            if buffer == it.current_buffer {
+                return Ok(Qnil);
+            }
+        }
+        // Now there is no question: we can kill the buffer.
+        // Once the buffer is removed from Vbuffer_alist, its undo_list field
+        // is not traced by the GC in the same way. So set it to nil early.
+        buf_mut(it, buffer).set_bvar(BufferSlot::UndoList, Qnil);
+        // Remove the buffer from the list of all buffers.
+        let alist = it.heap.buffer_alist();
+        let cell = it.frassq(buffer, alist)?;
+        let alist = it.fdelq(cell, alist)?;
+        it.heap.set_buffer_alist(alist);
+        // Unchain all markers of this buffer and leave them pointing nowhere.
+        let markers = std::mem::take(&mut buf_mut(it, buffer).text.markers);
+        for m in markers {
+            if let Some(m) = it.heap.marker_mut(m) {
+                m.buffer = Qnil;
+            }
+        }
+        // Reset the local variables, so that this buffer's local values
+        // won't be protected from GC. They would be protected if they
+        // happened to remain cached in their symbols. This gets rid of them
+        // for certain.
+        reset_buffer_local_variables(it, buffer, 1)?;
+        {
+            let b = buf_mut(it, buffer);
+            let name = b.bvar(BufferSlot::Name);
+            b.set_bvar(BufferSlot::LastName, name);
+            b.set_bvar(BufferSlot::Name, Qnil);
+            // No one shares our buffer text, can free it.
+            b.text = BufferText::new();
+            b.set_bvar(BufferSlot::WidthTable, Qnil);
+        }
+        // The killed buffer is no longer in Vbuffer_alist: root it while the
+        // hook runs.
+        it.with_root(buffer, |it| run_buffer_list_update_hook(it, buffer))?;
+        Ok(Qt)
     }
-    // Reset the local variables, so that this buffer's local values
-    // won't be protected from GC. They would be protected if they
-    // happened to remain cached in their symbols. This gets rid of them
-    // for certain.
-    reset_buffer_local_variables(it, buffer, 1)?;
-    {
-        let b = buf_mut(it, buffer);
-        let name = b.bvar(BufferSlot::Name);
-        b.set_bvar(BufferSlot::LastName, name);
-        b.set_bvar(BufferSlot::Name, Qnil);
-        // No one shares our buffer text, can free it.
-        b.text = BufferText::new();
-        b.set_bvar(BufferSlot::WidthTable, Qnil);
-    }
-    // The killed buffer is no longer in Vbuffer_alist: root it while the
-    // hook runs.
-    it.with_root(buffer, |it| run_buffer_list_update_hook(it, buffer))?;
-    Ok(Qt)
 }
 
 /// The hook-running block of `Fkill_buffer`, inside its excursion.
@@ -661,59 +720,66 @@ fn kill_buffer_run_hooks(it: &mut Interp, buffer: LispObject) -> eval::EvalResul
     Ok(Qunbound)
 }
 
-/// C: `Fbury_buffer_internal` — the `Vbuffer_alist` part (frames later).
-fn f_bury_buffer_internal(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let buffer = a[0];
-    it.check_buffer(buffer)?;
-    let alist = it.heap.buffer_alist();
-    let aelt = it.frassq(buffer, alist)?;
-    let aelt_cons = it.fmemq(aelt, alist)?;
-    let alist = it.fdelq(aelt, alist)?;
-    it.heap.set_cdr(aelt_cons, Qnil);
-    let alist = it.fnconc(&[alist, aelt_cons])?;
-    it.heap.set_buffer_alist(alist);
-    run_buffer_list_update_hook(it, buffer)?;
-    Ok(Qnil)
-}
-
-/// C: `Fset_buffer_major_mode`.
-fn f_set_buffer_major_mode(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let buffer = a[0];
-    it.check_buffer(buffer)?;
-    if !it.heap.is_live_buffer(buffer) {
-        return Err(it.error("Attempt to set major mode for a dead buffer"));
-    }
-    let name = buf(it, buffer).bvar(BufferSlot::Name);
-    let function = if it.heap.string(name).bytes() == b"*scratch*" {
-        let sym = it.heap.intern("initial-major-mode");
-        it.find_symbol_value(sym)?
-    } else {
-        let defaults = it.heap.buffer_defaults();
-        let mut function = buf(it, defaults).bvar(BufferSlot::MajorMode);
-        let cur_mode = cur(it).bvar(BufferSlot::MajorMode);
-        if function.is_nil() && it.fget(cur_mode, Qmode_class)?.is_nil() {
-            function = cur_mode;
-        }
-        function
-    };
-    // If function is `fundamental-mode', allow it to run so that
-    // `run-mode-hooks' and thus `hack-local-variables' get run.
-    if function.is_nil() {
-        return Ok(Qnil);
-    }
-    // To select a nonfundamental mode, select the buffer temporarily and
-    // then call the mode function.
-    it.with_unwind(|it| {
-        record_unwind_current_buffer(it);
-        set_buffer(it, buffer)?;
-        it.call0(function)?;
+eval::defsubr! {
+    /// C: `Fbury_buffer_internal` — the `Vbuffer_alist` part (frames later).
+    S_BURY_BUFFER_INTERNAL = "bury-buffer-internal", min 1;
+    fn f_bury_buffer_internal(it, buffer) -> eval::EvalResult {
+        it.check_buffer(buffer)?;
+        let alist = it.heap.buffer_alist();
+        let aelt = it.frassq(buffer, alist)?;
+        let aelt_cons = it.fmemq(aelt, alist)?;
+        let alist = it.fdelq(aelt, alist)?;
+        it.heap.set_cdr(aelt_cons, Qnil);
+        let alist = it.fnconc(&[alist, aelt_cons])?;
+        it.heap.set_buffer_alist(alist);
+        run_buffer_list_update_hook(it, buffer)?;
         Ok(Qnil)
-    })
+    }
 }
 
-/// C: `Fcurrent_buffer`.
-fn f_current_buffer(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(it.current_buffer)
+eval::defsubr! {
+    /// C: `Fset_buffer_major_mode`.
+    S_SET_BUFFER_MAJOR_MODE = "set-buffer-major-mode", min 1;
+    fn f_set_buffer_major_mode(it, buffer) -> eval::EvalResult {
+        it.check_buffer(buffer)?;
+        if !it.heap.is_live_buffer(buffer) {
+            return Err(it.error("Attempt to set major mode for a dead buffer"));
+        }
+        let name = buf(it, buffer).bvar(BufferSlot::Name);
+        let function = if it.heap.string(name).bytes() == b"*scratch*" {
+            let sym = it.heap.intern("initial-major-mode");
+            it.find_symbol_value(sym)?
+        } else {
+            let defaults = it.heap.buffer_defaults();
+            let mut function = buf(it, defaults).bvar(BufferSlot::MajorMode);
+            let cur_mode = cur(it).bvar(BufferSlot::MajorMode);
+            if function.is_nil() && it.fget(cur_mode, Qmode_class)?.is_nil() {
+                function = cur_mode;
+            }
+            function
+        };
+        // If function is `fundamental-mode', allow it to run so that
+        // `run-mode-hooks' and thus `hack-local-variables' get run.
+        if function.is_nil() {
+            return Ok(Qnil);
+        }
+        // To select a nonfundamental mode, select the buffer temporarily and
+        // then call the mode function.
+        it.with_unwind(|it| {
+            record_unwind_current_buffer(it);
+            set_buffer(it, buffer)?;
+            it.call0(function)?;
+            Ok(Qnil)
+        })
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fcurrent_buffer`.
+    S_CURRENT_BUFFER = "current-buffer", min 0;
+    fn f_current_buffer(it) -> eval::EvalResult {
+        Ok(it.current_buffer)
+    }
 }
 
 /// C: `Fset_buffer`.
@@ -729,8 +795,11 @@ pub fn set_buffer(it: &mut Interp, buffer_or_name: LispObject) -> eval::EvalResu
     Ok(buffer)
 }
 
-fn f_set_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    set_buffer(it, a[0])
+eval::defsubr! {
+    S_SET_BUFFER = "set-buffer", min 1;
+    fn f_set_buffer(it, buffer_or_name) -> eval::EvalResult {
+        set_buffer(it, buffer_or_name)
+    }
 }
 
 /// C: `set_buffer_if_live` — the unwind function of
@@ -761,24 +830,30 @@ pub fn barf_if_buffer_read_only(it: &mut Interp, position: LispObject) -> R {
     Ok(())
 }
 
-fn f_barf_if_buffer_read_only(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    barf_if_buffer_read_only(it, a[0])?;
-    Ok(Qnil)
+eval::defsubr! {
+    S_BARF_IF_BUFFER_READ_ONLY = "barf-if-buffer-read-only", min 0;
+    fn f_barf_if_buffer_read_only(it, position) -> eval::EvalResult {
+        barf_if_buffer_read_only(it, position)?;
+        Ok(Qnil)
+    }
 }
 
-/// C: `Ferase_buffer`.
-fn f_erase_buffer(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    crate::editfns::labeled_restrictions_remove_in_current_buffer(it)?;
-    widen(it)?;
-    let z = cur(it).text.z;
-    del_range(it, BEG, z)?;
-    let b = cur_mut(it);
-    b.last_window_start = 1;
-    // Prevent warnings, or suspension of auto saving, that would happen
-    // if future size is less than past size. Use of erase-buffer implies
-    // that the future text is not really related to the past text.
-    b.set_bvar(BufferSlot::SaveLength, fix(0));
-    Ok(Qnil)
+eval::defsubr! {
+    /// C: `Ferase_buffer`.
+    S_ERASE_BUFFER = "erase-buffer", min 0;
+    fn f_erase_buffer(it) -> eval::EvalResult {
+        crate::editfns::labeled_restrictions_remove_in_current_buffer(it)?;
+        widen(it)?;
+        let z = cur(it).text.z;
+        del_range(it, BEG, z)?;
+        let b = cur_mut(it);
+        b.last_window_start = 1;
+        // Prevent warnings, or suspension of auto saving, that would happen
+        // if future size is less than past size. Use of erase-buffer implies
+        // that the future text is not really related to the past text.
+        b.set_bvar(BufferSlot::SaveLength, fix(0));
+        Ok(Qnil)
+    }
 }
 
 /// C: `advance_to_char_boundary`, src/buffer.c.
@@ -814,209 +889,211 @@ fn chars_in_range(b: &Buffer, from_byte: usize, to_byte: usize) -> usize {
     character::multibyte_chars_in_text(&b.text.copy_bytes(from_byte, to_byte))
 }
 
-/// C: `Fset_buffer_multibyte`. Intervals, overlays, indirect buffers,
-/// windows and processes are later slices.
-fn f_set_buffer_multibyte(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let flag = a[0];
-    let (narrowed, old_undo, is_mb) = {
-        let b = cur(it);
-        (
-            b.text.z != b.zv || BEG != b.begv,
-            b.bvar(BufferSlot::UndoList),
-            b.multibyte(),
-        )
-    };
-    let modified_p = !buffer_modified_p(it, it.current_buffer).is_nil();
-    // Do nothing if nothing actually changes.
-    if flag.is_nil() == !is_mb {
-        return Ok(flag);
-    }
-    // Don't record these buffer changes. We will put a special undo
-    // entry instead.
-    cur_mut(it).set_bvar(BufferSlot::UndoList, Qt);
-    if narrowed {
-        return Err(it.error("Changing multibyteness in a narrowed buffer"));
-    }
-    if flag.is_nil() {
-        {
-            let b = cur_mut(it);
-            b.set_bvar(BufferSlot::EnableMultibyteCharacters, Qnil);
-            b.text.z = b.text.z_byte;
-            b.begv = b.begv_byte;
-            b.zv = b.zv_byte;
-            b.text.gpt = b.text.gpt_byte;
-            b.pt = b.pt_byte;
-            let markers = b.text.markers.clone();
-            for m in markers {
-                if let Some(m) = it.heap.marker_mut(m) {
-                    m.charpos = m.bytepos;
+eval::defsubr! {
+    /// C: `Fset_buffer_multibyte`. Intervals, overlays, indirect buffers,
+    /// windows and processes are later slices.
+    S_SET_BUFFER_MULTIBYTE = "set-buffer-multibyte", min 1;
+    fn f_set_buffer_multibyte(it, flag) -> eval::EvalResult {
+        let (narrowed, old_undo, is_mb) = {
+            let b = cur(it);
+            (
+                b.text.z != b.zv || BEG != b.begv,
+                b.bvar(BufferSlot::UndoList),
+                b.multibyte(),
+            )
+        };
+        let modified_p = !buffer_modified_p(it, it.current_buffer).is_nil();
+        // Do nothing if nothing actually changes.
+        if flag.is_nil() == !is_mb {
+            return Ok(flag);
+        }
+        // Don't record these buffer changes. We will put a special undo
+        // entry instead.
+        cur_mut(it).set_bvar(BufferSlot::UndoList, Qt);
+        if narrowed {
+            return Err(it.error("Changing multibyteness in a narrowed buffer"));
+        }
+        if flag.is_nil() {
+            {
+                let b = cur_mut(it);
+                b.set_bvar(BufferSlot::EnableMultibyteCharacters, Qnil);
+                b.text.z = b.text.z_byte;
+                b.begv = b.begv_byte;
+                b.zv = b.zv_byte;
+                b.text.gpt = b.text.gpt_byte;
+                b.pt = b.pt_byte;
+                let markers = b.text.markers.clone();
+                for m in markers {
+                    if let Some(m) = it.heap.marker_mut(m) {
+                        m.charpos = m.bytepos;
+                    }
                 }
             }
-        }
-        // Convert multibyte form of 8-bit characters to unibyte.
-        let mut pos = BEG;
-        loop {
-            let z = cur(it).text.z;
-            if pos == z {
-                break;
+            // Convert multibyte form of 8-bit characters to unibyte.
+            let mut pos = BEG;
+            loop {
+                let z = cur(it).text.z;
+                if pos == z {
+                    break;
+                }
+                let byte = cur(it).text.fetch_byte(pos);
+                if character::ascii_char_p(u32::from(byte)) {
+                    pos += 1;
+                } else if character::char_byte8_head_p(byte) {
+                    let (c, bytes) = {
+                        let t = &cur(it).text;
+                        let s =
+                            t.copy_bytes(pos, (pos + character::MAX_MULTIBYTE_LENGTH).min(t.z_byte));
+                        character::string_char_and_length(&s)
+                    };
+                    // Delete all bytes for this 8-bit character but the last
+                    // one, and change the last one to the character code.
+                    let bytes = bytes - 1;
+                    del_range_2(it, pos, pos, pos + bytes, pos + bytes, false)?;
+                    cur_mut(it).text.set_byte(pos, character::char_to_byte8(c));
+                    pos += 1;
+                } else {
+                    pos += character::bytes_by_char_head(byte);
+                }
             }
-            let byte = cur(it).text.fetch_byte(pos);
-            if character::ascii_char_p(u32::from(byte)) {
-                pos += 1;
-            } else if character::char_byte8_head_p(byte) {
-                let (c, bytes) = {
+        } else {
+            let mut pt = cur(it).pt;
+            // Be sure not to have a multibyte sequence striding over the GAP.
+            // Ex: We change this: "...abc\302 _GAP_ \241def..."
+            //     to: "...abc _GAP_ \302\241def..."
+            {
+                let (gpt_byte, z_byte) = {
                     let t = &cur(it).text;
-                    let s =
-                        t.copy_bytes(pos, (pos + character::MAX_MULTIBYTE_LENGTH).min(t.z_byte));
-                    character::string_char_and_length(&s)
+                    (t.gpt_byte, t.z_byte)
                 };
-                // Delete all bytes for this 8-bit character but the last
-                // one, and change the last one to the character code.
-                let bytes = bytes - 1;
-                del_range_2(it, pos, pos, pos + bytes, pos + bytes, false)?;
-                cur_mut(it).text.set_byte(pos, character::char_to_byte8(c));
-                pos += 1;
-            } else {
-                pos += character::bytes_by_char_head(byte);
-            }
-        }
-    } else {
-        let mut pt = cur(it).pt;
-        // Be sure not to have a multibyte sequence striding over the GAP.
-        // Ex: We change this: "...abc\302 _GAP_ \241def..."
-        //     to: "...abc _GAP_ \302\241def..."
-        {
-            let (gpt_byte, z_byte) = {
-                let t = &cur(it).text;
-                (t.gpt_byte, t.z_byte)
-            };
-            if flag == Qt && gpt_byte > 1 && gpt_byte < z_byte {
-                let after_gap = cur(it).text.fetch_byte(gpt_byte);
-                if after_gap & 0xC0 == 0x80 {
-                    let mut q = gpt_byte - 1;
-                    while cur(it).text.fetch_byte(q) & 0xC0 == 0x80 && q > BEG_BYTE {
-                        q -= 1;
-                    }
-                    let lead = cur(it).text.fetch_byte(q);
-                    // C: LEADING_CODE_P — 0xC0..0xF8.
-                    if (0xC0..0xF8).contains(&lead) {
-                        let new_gpt = q;
-                        cur_mut(it).text.move_gap_both(new_gpt, new_gpt);
+                if flag == Qt && gpt_byte > 1 && gpt_byte < z_byte {
+                    let after_gap = cur(it).text.fetch_byte(gpt_byte);
+                    if after_gap & 0xC0 == 0x80 {
+                        let mut q = gpt_byte - 1;
+                        while cur(it).text.fetch_byte(q) & 0xC0 == 0x80 && q > BEG_BYTE {
+                            q -= 1;
+                        }
+                        let lead = cur(it).text.fetch_byte(q);
+                        // C: LEADING_CODE_P — 0xC0..0xF8.
+                        if (0xC0..0xF8).contains(&lead) {
+                            let new_gpt = q;
+                            cur_mut(it).text.move_gap_both(new_gpt, new_gpt);
+                        }
                     }
                 }
             }
-        }
-        // Make the buffer contents valid as multibyte by converting
-        // 8-bit characters to multibyte form.
-        let mut pos = BEG;
-        loop {
-            let z = cur(it).text.z;
-            if pos == z {
-                break;
-            }
-            let byte = cur(it).text.fetch_byte(pos);
-            if character::ascii_char_p(u32::from(byte)) {
-                pos += 1;
-                continue;
-            }
-            let bytes = if flag == Qt {
-                let t = &cur(it).text;
-                let s = t.copy_bytes(pos, (pos + character::MAX_MULTIBYTE_LENGTH).min(t.z_byte));
-                character::multibyte_length(&s, false)
-            } else {
-                0
-            };
-            if bytes > 0 {
-                pos += bytes;
-            } else {
-                let c = character::byte8_to_char(byte);
-                let mut tmp = Vec::new();
-                character::char_string(c, &mut tmp);
-                cur_mut(it).text.set_byte(pos, tmp[0]);
-                {
-                    let b = cur_mut(it);
-                    b.pt = pos + 1;
-                    b.pt_byte = pos + 1;
+            // Make the buffer contents valid as multibyte by converting
+            // 8-bit characters to multibyte form.
+            let mut pos = BEG;
+            loop {
+                let z = cur(it).text.z;
+                if pos == z {
+                    break;
                 }
-                let rest = tmp.len() - 1;
-                insert_1_both(it, &tmp[1..], rest, rest, true, false, false)?;
-                // Now the gap is after the just inserted data.
-                pos = cur(it).text.gpt;
-                if pos <= pt {
-                    pt += rest;
+                let byte = cur(it).text.fetch_byte(pos);
+                if character::ascii_char_p(u32::from(byte)) {
+                    pos += 1;
+                    continue;
+                }
+                let bytes = if flag == Qt {
+                    let t = &cur(it).text;
+                    let s = t.copy_bytes(pos, (pos + character::MAX_MULTIBYTE_LENGTH).min(t.z_byte));
+                    character::multibyte_length(&s, false)
+                } else {
+                    0
+                };
+                if bytes > 0 {
+                    pos += bytes;
+                } else {
+                    let c = character::byte8_to_char(byte);
+                    let mut tmp = Vec::new();
+                    character::char_string(c, &mut tmp);
+                    cur_mut(it).text.set_byte(pos, tmp[0]);
+                    {
+                        let b = cur_mut(it);
+                        b.pt = pos + 1;
+                        b.pt_byte = pos + 1;
+                    }
+                    let rest = tmp.len() - 1;
+                    insert_1_both(it, &tmp[1..], rest, rest, true, false, false)?;
+                    // Now the gap is after the just inserted data.
+                    pos = cur(it).text.gpt;
+                    if pos <= pt {
+                        pt += rest;
+                    }
+                }
+            }
+            {
+                let b = cur_mut(it);
+                if pt != b.pt {
+                    b.pt = pt;
+                    b.pt_byte = pt;
+                }
+                // Do this first, so that chars_in_text asks the right
+                // question. set_intervals_multibyte needs it too.
+                b.set_bvar(BufferSlot::EnableMultibyteCharacters, Qt);
+            }
+            {
+                let b = cur_mut(it);
+                let gpt_byte = advance_to_char_boundary(b, b.text.gpt_byte);
+                b.text.gpt_byte = gpt_byte;
+                b.text.gpt = chars_in_range(b, BEG_BYTE, gpt_byte) + BEG;
+                let z_byte = b.text.z_byte;
+                b.text.z = chars_in_range(b, gpt_byte, z_byte) + b.text.gpt;
+                let begv_byte = advance_to_char_boundary(b, b.begv_byte);
+                b.begv_byte = begv_byte;
+                b.begv = if begv_byte > gpt_byte {
+                    chars_in_range(b, gpt_byte, begv_byte) + b.text.gpt
+                } else {
+                    chars_in_range(b, BEG_BYTE, begv_byte) + BEG
+                };
+                let zv_byte = advance_to_char_boundary(b, b.zv_byte);
+                b.zv_byte = zv_byte;
+                b.zv = if zv_byte > gpt_byte {
+                    chars_in_range(b, gpt_byte, zv_byte) + b.text.gpt
+                } else {
+                    chars_in_range(b, BEG_BYTE, zv_byte) + BEG
+                };
+                let byte = advance_to_char_boundary(b, b.pt_byte);
+                let position = if byte > gpt_byte {
+                    chars_in_range(b, gpt_byte, byte) + b.text.gpt
+                } else {
+                    chars_in_range(b, BEG_BYTE, byte) + BEG
+                };
+                b.pt = position;
+                b.pt_byte = byte;
+            }
+            let markers = cur(it).text.markers.clone();
+            for m in markers {
+                let bytepos = it.heap.marker(m).map(|m| m.bytepos).unwrap_or(BEG_BYTE);
+                let (bytepos, charpos) = {
+                    let b = cur(it);
+                    let bp = advance_to_char_boundary(b, bytepos);
+                    (bp, b.bytepos_to_charpos(bp))
+                };
+                if let Some(m) = it.heap.marker_mut(m) {
+                    m.bytepos = bytepos;
+                    m.charpos = charpos;
                 }
             }
         }
-        {
-            let b = cur_mut(it);
-            if pt != b.pt {
-                b.pt = pt;
-                b.pt_byte = pt;
-            }
-            // Do this first, so that chars_in_text asks the right
-            // question. set_intervals_multibyte needs it too.
-            b.set_bvar(BufferSlot::EnableMultibyteCharacters, Qt);
+        if old_undo != Qt {
+            // Represent all the above changes by a special undo entry.
+            let entry = it.heap.list(&[
+                Qapply,
+                Qset_buffer_multibyte,
+                if flag.is_nil() { Qt } else { Qnil },
+            ]);
+            let new_list = it.heap.cons(entry, old_undo);
+            cur_mut(it).set_bvar(BufferSlot::UndoList, new_list);
         }
-        {
-            let b = cur_mut(it);
-            let gpt_byte = advance_to_char_boundary(b, b.text.gpt_byte);
-            b.text.gpt_byte = gpt_byte;
-            b.text.gpt = chars_in_range(b, BEG_BYTE, gpt_byte) + BEG;
-            let z_byte = b.text.z_byte;
-            b.text.z = chars_in_range(b, gpt_byte, z_byte) + b.text.gpt;
-            let begv_byte = advance_to_char_boundary(b, b.begv_byte);
-            b.begv_byte = begv_byte;
-            b.begv = if begv_byte > gpt_byte {
-                chars_in_range(b, gpt_byte, begv_byte) + b.text.gpt
-            } else {
-                chars_in_range(b, BEG_BYTE, begv_byte) + BEG
-            };
-            let zv_byte = advance_to_char_boundary(b, b.zv_byte);
-            b.zv_byte = zv_byte;
-            b.zv = if zv_byte > gpt_byte {
-                chars_in_range(b, gpt_byte, zv_byte) + b.text.gpt
-            } else {
-                chars_in_range(b, BEG_BYTE, zv_byte) + BEG
-            };
-            let byte = advance_to_char_boundary(b, b.pt_byte);
-            let position = if byte > gpt_byte {
-                chars_in_range(b, gpt_byte, byte) + b.text.gpt
-            } else {
-                chars_in_range(b, BEG_BYTE, byte) + BEG
-            };
-            b.pt = position;
-            b.pt_byte = byte;
+        cur_mut(it).prevent_redisplay_optimizations_p = true;
+        // Restore the modifiedness of the buffer.
+        if !modified_p && !buffer_modified_p(it, it.current_buffer).is_nil() {
+            f_set_buffer_modified_p(it, &[Qnil])?;
         }
-        let markers = cur(it).text.markers.clone();
-        for m in markers {
-            let bytepos = it.heap.marker(m).map(|m| m.bytepos).unwrap_or(BEG_BYTE);
-            let (bytepos, charpos) = {
-                let b = cur(it);
-                let bp = advance_to_char_boundary(b, bytepos);
-                (bp, b.bytepos_to_charpos(bp))
-            };
-            if let Some(m) = it.heap.marker_mut(m) {
-                m.bytepos = bytepos;
-                m.charpos = charpos;
-            }
-        }
+        Ok(flag)
     }
-    if old_undo != Qt {
-        // Represent all the above changes by a special undo entry.
-        let entry = it.heap.list(&[
-            Qapply,
-            Qset_buffer_multibyte,
-            if flag.is_nil() { Qt } else { Qnil },
-        ]);
-        let new_list = it.heap.cons(entry, old_undo);
-        cur_mut(it).set_bvar(BufferSlot::UndoList, new_list);
-    }
-    cur_mut(it).prevent_redisplay_optimizations_p = true;
-    // Restore the modifiedness of the buffer.
-    if !modified_p && !buffer_modified_p(it, it.current_buffer).is_nil() {
-        f_set_buffer_modified_p(it, &[Qnil])?;
-    }
-    Ok(flag)
 }
 
 /// C: `init_buffer_once` — `buffer_defaults` and the per-buffer flag
@@ -1318,47 +1395,34 @@ pub fn syms_of_buffer(it: &mut Interp) {
         .expect("make case-fold-search buffer-local");
     it.defvar_lisp(Qmark_even_if_inactive, Qt);
 
-    it.defsubr("buffer-live-p", 1, 1, f_buffer_live_p);
-    it.defsubr("buffer-list", 0, 1, f_buffer_list);
-    it.defsubr("get-buffer", 1, 1, f_get_buffer);
-    it.defsubr("get-buffer-create", 1, 2, f_get_buffer_create);
-    it.defsubr("generate-new-buffer-name", 1, 2, f_generate_new_buffer_name);
-    it.defsubr("buffer-name", 0, 1, f_buffer_name);
-    it.defsubr("buffer-last-name", 0, 1, f_buffer_last_name);
-    it.defsubr("buffer-file-name", 0, 1, f_buffer_file_name);
-    it.defsubr("buffer-base-buffer", 0, 1, f_buffer_base_buffer);
-    it.defsubr("buffer-modified-p", 0, 1, f_buffer_modified_p);
-    it.defsubr("force-mode-line-update", 0, 1, f_force_mode_line_update);
-    it.defsubr("set-buffer-modified-p", 1, 1, f_set_buffer_modified_p);
-    it.defsubr(
-        "restore-buffer-modified-p",
-        1,
-        1,
-        f_restore_buffer_modified_p,
-    );
-    it.defsubr("buffer-modified-tick", 0, 1, f_buffer_modified_tick);
-    it.defsubr(
-        "internal--set-buffer-modified-tick",
-        1,
-        2,
-        f_internal_set_buffer_modified_tick,
-    );
-    it.defsubr(
-        "buffer-chars-modified-tick",
-        0,
-        1,
-        f_buffer_chars_modified_tick,
-    );
-    it.defsubr("rename-buffer", 1, 2, f_rename_buffer);
-    it.defsubr("other-buffer", 0, 3, f_other_buffer);
-    it.defsubr("buffer-enable-undo", 0, 1, f_buffer_enable_undo);
-    it.defsubr("kill-buffer", 0, 1, f_kill_buffer);
-    it.defsubr("bury-buffer-internal", 1, 1, f_bury_buffer_internal);
-    it.defsubr("set-buffer-major-mode", 1, 1, f_set_buffer_major_mode);
-    it.defsubr("current-buffer", 0, 0, f_current_buffer);
-    it.defsubr("set-buffer", 1, 1, f_set_buffer);
-    it.defsubr("barf-if-buffer-read-only", 0, 1, f_barf_if_buffer_read_only);
-    it.defsubr("erase-buffer", 0, 0, f_erase_buffer);
-    it.defsubr("set-buffer-multibyte", 1, 1, f_set_buffer_multibyte);
-    it.defsubr("kill-all-local-variables", 0, 1, f_kill_all_local_variables);
+    it.register_subrs(&[
+        S_BUFFER_LIVE_P,
+        S_BUFFER_LIST,
+        S_GET_BUFFER,
+        S_GET_BUFFER_CREATE,
+        S_GENERATE_NEW_BUFFER_NAME,
+        S_BUFFER_NAME,
+        S_BUFFER_LAST_NAME,
+        S_BUFFER_FILE_NAME,
+        S_BUFFER_BASE_BUFFER,
+        S_BUFFER_MODIFIED_P,
+        S_FORCE_MODE_LINE_UPDATE,
+        S_SET_BUFFER_MODIFIED_P,
+        S_RESTORE_BUFFER_MODIFIED_P,
+        S_BUFFER_MODIFIED_TICK,
+        S_INTERNAL_SET_BUFFER_MODIFIED_TICK,
+        S_BUFFER_CHARS_MODIFIED_TICK,
+        S_RENAME_BUFFER,
+        S_OTHER_BUFFER,
+        S_BUFFER_ENABLE_UNDO,
+        S_KILL_BUFFER,
+        S_BURY_BUFFER_INTERNAL,
+        S_SET_BUFFER_MAJOR_MODE,
+        S_CURRENT_BUFFER,
+        S_SET_BUFFER,
+        S_BARF_IF_BUFFER_READ_ONLY,
+        S_ERASE_BUFFER,
+        S_SET_BUFFER_MULTIBYTE,
+        S_KILL_ALL_LOCAL_VARIABLES,
+    ]);
 }

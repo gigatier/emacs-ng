@@ -18,9 +18,12 @@ pub fn check_marker(it: &mut Interp, x: LispObject) -> R {
     }
 }
 
-/// C: `Fmake_marker`, src/alloc.c.
-pub fn f_make_marker(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(it.heap.make_marker())
+eval::defsubr! {
+    /// C: `Fmake_marker`, src/alloc.c.
+    S_MAKE_MARKER = "make-marker", min 0;
+    pub fn f_make_marker(it) -> eval::EvalResult {
+        Ok(it.heap.make_marker())
+    }
 }
 
 /// C: `unchain_marker` — remove MARKER from its buffer's chain and make
@@ -179,107 +182,136 @@ pub fn marker_buffer(it: &Interp, marker: LispObject) -> LispObject {
     it.heap.marker(marker).map(|m| m.buffer).unwrap_or(Qnil)
 }
 
-fn f_marker_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    check_marker(it, a[0])?;
-    Ok(marker_buffer(it, a[0]))
-}
-
-/// C: `Fmarker_position`.
-fn f_marker_position(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    check_marker(it, a[0])?;
-    let m = *it.heap.marker(a[0]).expect("marker");
-    Ok(if m.buffer.is_nil() {
-        Qnil
-    } else {
-        fix(m.charpos)
-    })
-}
-
-/// C: `Fmarker_last_position`.
-fn f_marker_last_position(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    check_marker(it, a[0])?;
-    let m = *it.heap.marker(a[0]).expect("marker");
-    Ok(fix(m.charpos))
-}
-
-/// C: `Fset_marker`.
-fn f_set_marker(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    set_marker_internal(it, a[0], a[1], a[2], false)
-}
-
-/// C: `Fcopy_marker`.
-fn f_copy_marker(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (marker, ty) = (a[0], a[1]);
-    if !marker.is_nil() && !(marker.is_fixnum() || it.heap.is_marker(marker)) {
-        return Err(it.wrong_type_argument(Qinteger_or_marker_p, marker));
+eval::defsubr! {
+    S_MARKER_BUFFER = "marker-buffer", min 1;
+    fn f_marker_buffer(it, marker) -> eval::EvalResult {
+        check_marker(it, marker)?;
+        Ok(marker_buffer(it, marker))
     }
-    let new = it.heap.make_marker();
-    let buffer = if it.heap.is_marker(marker) {
-        marker_buffer(it, marker)
-    } else {
-        Qnil
-    };
-    set_marker_internal(it, new, marker, buffer, false)?;
-    it.heap.marker_mut(new).expect("marker").insertion_type = !ty.is_nil();
-    Ok(new)
 }
 
-/// C: `Fmarker_insertion_type`.
-fn f_marker_insertion_type(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    check_marker(it, a[0])?;
-    Ok(bool_to_lisp(
-        it.heap.marker(a[0]).expect("marker").insertion_type,
-    ))
+eval::defsubr! {
+    /// C: `Fmarker_position`.
+    S_MARKER_POSITION = "marker-position", min 1;
+    fn f_marker_position(it, marker) -> eval::EvalResult {
+        check_marker(it, marker)?;
+        let m = *it.heap.marker(marker).expect("marker");
+        Ok(if m.buffer.is_nil() {
+            Qnil
+        } else {
+            fix(m.charpos)
+        })
+    }
 }
 
-/// C: `Fset_marker_insertion_type`.
-fn f_set_marker_insertion_type(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    check_marker(it, a[0])?;
-    it.heap.marker_mut(a[0]).expect("marker").insertion_type = !a[1].is_nil();
-    Ok(a[1])
+eval::defsubr! {
+    /// C: `Fmarker_last_position`.
+    S_MARKER_LAST_POSITION = "marker-last-position", min 1;
+    fn f_marker_last_position(it, marker) -> eval::EvalResult {
+        check_marker(it, marker)?;
+        let m = *it.heap.marker(marker).expect("marker");
+        Ok(fix(m.charpos))
+    }
 }
 
-/// C: `Fpoint_marker`, src/editfns.c.
-pub fn f_point_marker(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let (b, pt, pt_byte) = (it.current_buffer, cur(it).pt, cur(it).pt_byte);
-    Ok(build_marker(it, b, pt, pt_byte))
+eval::defsubr! {
+    /// C: `Fset_marker`.
+    S_SET_MARKER = "set-marker", min 2;
+    fn f_set_marker(it, marker, position, buffer) -> eval::EvalResult {
+        set_marker_internal(it, marker, position, buffer, false)
+    }
 }
 
-/// C: `Fpoint_min_marker`.
-pub fn f_point_min_marker(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let (b, begv, begv_byte) = (it.current_buffer, cur(it).begv, cur(it).begv_byte);
-    Ok(build_marker(it, b, begv, begv_byte))
+eval::defsubr! {
+    /// C: `Fcopy_marker`.
+    S_COPY_MARKER = "copy-marker", min 0;
+    fn f_copy_marker(it, marker, ty) -> eval::EvalResult {
+        if !marker.is_nil() && !(marker.is_fixnum() || it.heap.is_marker(marker)) {
+            return Err(it.wrong_type_argument(Qinteger_or_marker_p, marker));
+        }
+        let new = it.heap.make_marker();
+        let buffer = if it.heap.is_marker(marker) {
+            marker_buffer(it, marker)
+        } else {
+            Qnil
+        };
+        set_marker_internal(it, new, marker, buffer, false)?;
+        it.heap.marker_mut(new).expect("marker").insertion_type = !ty.is_nil();
+        Ok(new)
+    }
 }
 
-/// C: `Fpoint_max_marker`.
-pub fn f_point_max_marker(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let (b, zv, zv_byte) = (it.current_buffer, cur(it).zv, cur(it).zv_byte);
-    Ok(build_marker(it, b, zv, zv_byte))
+eval::defsubr! {
+    /// C: `Fmarker_insertion_type`.
+    S_MARKER_INSERTION_TYPE = "marker-insertion-type", min 1;
+    fn f_marker_insertion_type(it, marker) -> eval::EvalResult {
+        check_marker(it, marker)?;
+        Ok(bool_to_lisp(
+            it.heap.marker(marker).expect("marker").insertion_type,
+        ))
+    }
 }
 
-/// C: `Fmark_marker`.
-fn f_mark_marker(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(cur(it).bvar(BufferSlot::Mark))
+eval::defsubr! {
+    /// C: `Fset_marker_insertion_type`.
+    S_SET_MARKER_INSERTION_TYPE = "set-marker-insertion-type", min 2;
+    fn f_set_marker_insertion_type(it, marker, type_) -> eval::EvalResult {
+        check_marker(it, marker)?;
+        it.heap.marker_mut(marker).expect("marker").insertion_type = !type_.is_nil();
+        Ok(type_)
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fpoint_marker`, src/editfns.c.
+    S_POINT_MARKER = "point-marker", min 0;
+    pub fn f_point_marker(it) -> eval::EvalResult {
+        let (b, pt, pt_byte) = (it.current_buffer, cur(it).pt, cur(it).pt_byte);
+        Ok(build_marker(it, b, pt, pt_byte))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fpoint_min_marker`.
+    S_POINT_MIN_MARKER = "point-min-marker", min 0;
+    pub fn f_point_min_marker(it) -> eval::EvalResult {
+        let (b, begv, begv_byte) = (it.current_buffer, cur(it).begv, cur(it).begv_byte);
+        Ok(build_marker(it, b, begv, begv_byte))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fpoint_max_marker`.
+    S_POINT_MAX_MARKER = "point-max-marker", min 0;
+    pub fn f_point_max_marker(it) -> eval::EvalResult {
+        let (b, zv, zv_byte) = (it.current_buffer, cur(it).zv, cur(it).zv_byte);
+        Ok(build_marker(it, b, zv, zv_byte))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fmark_marker`.
+    S_MARK_MARKER = "mark-marker", min 0;
+    fn f_mark_marker(it) -> eval::EvalResult {
+        Ok(cur(it).bvar(BufferSlot::Mark))
+    }
 }
 
 /// C: `syms_of_marker` plus the marker constructors of `syms_of_alloc`
 /// and `syms_of_editfns`.
 pub fn syms_of_marker(it: &mut Interp) {
-    it.defsubr("make-marker", 0, 0, f_make_marker);
-    it.defsubr("marker-buffer", 1, 1, f_marker_buffer);
-    it.defsubr("marker-position", 1, 1, f_marker_position);
-    it.defsubr("marker-last-position", 1, 1, f_marker_last_position);
-    it.defsubr("set-marker", 2, 3, f_set_marker);
-    it.defsubr("copy-marker", 0, 2, f_copy_marker);
-    it.defsubr("marker-insertion-type", 1, 1, f_marker_insertion_type);
-    it.defsubr(
-        "set-marker-insertion-type",
-        2,
-        2,
-        f_set_marker_insertion_type,
-    );
-    it.defsubr("point-marker", 0, 0, f_point_marker);
-    it.defsubr("point-min-marker", 0, 0, f_point_min_marker);
-    it.defsubr("point-max-marker", 0, 0, f_point_max_marker);
-    it.defsubr("mark-marker", 0, 0, f_mark_marker);
+    it.register_subrs(&[
+        S_MAKE_MARKER,
+        S_MARKER_BUFFER,
+        S_MARKER_POSITION,
+        S_MARKER_LAST_POSITION,
+        S_SET_MARKER,
+        S_COPY_MARKER,
+        S_MARKER_INSERTION_TYPE,
+        S_SET_MARKER_INSERTION_TYPE,
+        S_POINT_MARKER,
+        S_POINT_MIN_MARKER,
+        S_POINT_MAX_MARKER,
+        S_MARK_MARKER,
+    ]);
 }

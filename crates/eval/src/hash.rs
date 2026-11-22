@@ -286,309 +286,347 @@ impl Interp {
     }
 }
 
-/// C: `Fmake_hash_table`.
-fn f_make_hash_table(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let parser = HashTableArgParser::new(a);
-    let test_name = parser.test();
-    let test = match HashTableTest::std_from_name(test_name) {
-        Some(t) => t,
-        None => it.get_hash_table_user_test(test_name)?,
-    };
-    match parser.finish(a, test) {
-        Ok(table) => Ok(it.heap.make_hash_table(table)),
-        Err(e) => Err(it.hash_table_arg_error(e)),
-    }
-}
-
-/// C: `Fcopy_hash_table`.
-fn f_copy_hash_table(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    let copy = it.heap.hash_table(a[0]).unwrap().copy();
-    Ok(it.heap.make_hash_table(copy))
-}
-
-/// C: `Fhash_table_count`.
-fn f_hash_table_count(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    Ok(LispObject::from_fixnum(i64::from(
-        it.heap.hash_table(a[0]).unwrap().count,
-    )))
-}
-
-/// C: `Fhash_table_rehash_size` — a nominal value, for compatibility.
-fn f_hash_table_rehash_size(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    Ok(it.heap.make_float(1.5))
-}
-
-/// C: `Fhash_table_rehash_threshold` — a nominal value, for compatibility.
-fn f_hash_table_rehash_threshold(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    Ok(it.heap.make_float(0.8125))
-}
-
-/// C: `Fhash_table_size`.
-fn f_hash_table_size(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    Ok(LispObject::from_fixnum(
-        it.heap.hash_table(a[0]).unwrap().size() as i64,
-    ))
-}
-
-/// C: `Fhash_table_test`.
-fn f_hash_table_test(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    Ok(it.heap.hash_table(a[0]).unwrap().test.name)
-}
-
-/// C: `Fhash_table_weakness`.
-fn f_hash_table_weakness(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    Ok(it.heap.hash_table(a[0]).unwrap().weakness.symbol())
-}
-
-/// C: `Fhash_table_p`.
-fn f_hash_table_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(if it.heap.is_hash_table(a[0]) {
-        Qt
-    } else {
-        Qnil
-    })
-}
-
-/// C: `Fclrhash`.
-fn f_clrhash(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    it.check_mutable_hash_table(a[0])?;
-    it.heap.hash_table_mut(a[0]).unwrap().clear();
-    // Be compatible with XEmacs.
-    Ok(a[0])
-}
-
-/// C: `Fgethash`.
-fn f_gethash(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (key, table, dflt) = (a[0], a[1], a[2]);
-    it.check_hash_table(table)?;
-    match it.hash_lookup(table, key)? {
-        Some(i) => Ok(it.heap.hash_table(table).unwrap().value(i)),
-        None => Ok(dflt),
-    }
-}
-
-/// C: `Fputhash`.
-fn f_puthash(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.puthash(a[0], a[1], a[2])
-}
-
-/// C: `Fremhash`.
-fn f_remhash(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (key, table) = (a[0], a[1]);
-    it.check_hash_table(table)?;
-    it.check_mutable_hash_table(table)?;
-    it.hash_remove_from_table(table, key)?;
-    Ok(Qnil)
-}
-
-/// C: `Fmaphash` — `DOHASH_SAFE`: the size is re-read every iteration
-/// since FUNCTION may mutate the table.
-fn f_maphash(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (function, table) = (a[0], a[1]);
-    it.check_hash_table(table)?;
-    let mut i = 0usize;
-    loop {
-        let entry = {
-            let h = it.heap.hash_table(table).unwrap();
-            if i >= h.size() {
-                break;
-            }
-            if h.entry_used(i) {
-                Some((h.key(i as HashIdx), h.value(i as HashIdx)))
-            } else {
-                None
-            }
+crate::defsubr! {
+    /// C: `Fmake_hash_table`.
+    S_MAKE_HASH_TABLE = "make-hash-table", min 0;
+    fn f_make_hash_table(it, &rest a) -> EvalResult {
+        let parser = HashTableArgParser::new(a);
+        let test_name = parser.test();
+        let test = match HashTableTest::std_from_name(test_name) {
+            Some(t) => t,
+            None => it.get_hash_table_user_test(test_name)?,
         };
-        if let Some((k, v)) = entry {
-            it.call2(function, k, v)?;
+        match parser.finish(a, test) {
+            Ok(table) => Ok(it.heap.make_hash_table(table)),
+            Err(e) => Err(it.hash_table_arg_error(e)),
         }
-        i += 1;
     }
-    Ok(Qnil)
 }
 
-/// C: `Fdefine_hash_table_test`.
-fn f_define_hash_table_test(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (name, test, hash) = (a[0], a[1], a[2]);
-    let value = it.heap.list(&[test, hash]);
-    it.fput(name, Qhash_table_test, value)
+crate::defsubr! {
+    /// C: `Fcopy_hash_table`.
+    S_COPY_HASH_TABLE = "copy-hash-table", min 1;
+    fn f_copy_hash_table(it, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        let copy = it.heap.hash_table(table).unwrap().copy();
+        Ok(it.heap.make_hash_table(copy))
+    }
 }
 
-/// C: `Fsxhash_eq`.
-fn f_sxhash_eq(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(reduce_emacs_uint_to_fixnum(it.heap.sxhash_eq(a[0])))
+crate::defsubr! {
+    /// C: `Fhash_table_count`.
+    S_HASH_TABLE_COUNT = "hash-table-count", min 1;
+    fn f_hash_table_count(it, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        Ok(LispObject::from_fixnum(i64::from(
+            it.heap.hash_table(table).unwrap().count,
+        )))
+    }
 }
 
-/// C: `Fsxhash_eql`.
-fn f_sxhash_eql(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(reduce_emacs_uint_to_fixnum(it.heap.sxhash_eql(a[0])))
+crate::defsubr! {
+    /// C: `Fhash_table_rehash_size` — a nominal value, for compatibility.
+    S_HASH_TABLE_REHASH_SIZE = "hash-table-rehash-size", min 1;
+    fn f_hash_table_rehash_size(it, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        Ok(it.heap.make_float(1.5))
+    }
 }
 
-/// C: `Fsxhash_equal`.
-fn f_sxhash_equal(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(reduce_emacs_uint_to_fixnum(it.heap.sxhash(a[0])))
+crate::defsubr! {
+    /// C: `Fhash_table_rehash_threshold` — a nominal value, for compatibility.
+    S_HASH_TABLE_REHASH_THRESHOLD = "hash-table-rehash-threshold", min 1;
+    fn f_hash_table_rehash_threshold(it, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        Ok(it.heap.make_float(0.8125))
+    }
 }
 
-/// C: `Fsxhash_equal_including_properties` — `sxhash`, then
-/// `hash_interval` over every interval of a string (position, length,
-/// plist hash). Our interval stand-in stores only the propertied
-/// stretches; C's tree also has the default (nil-plist) intervals between
-/// them, which are reconstructed here.
-fn f_sxhash_equal_including_properties(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let obj = a[0];
-    let mut hash = it.heap.sxhash(obj);
-    if obj.is_string() {
-        let s = it.heap.string(obj);
-        let props = s.intervals().to_vec();
-        if !props.is_empty() {
-            let len = s.nchars();
-            let mut pos = 0usize;
-            let mut intervals: Vec<(usize, usize, LispObject)> = Vec::new();
-            for &(b, e, p) in &props {
-                if pos < b {
-                    intervals.push((pos, b, Qnil));
+crate::defsubr! {
+    /// C: `Fhash_table_size`.
+    S_HASH_TABLE_SIZE = "hash-table-size", min 1;
+    fn f_hash_table_size(it, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        Ok(LispObject::from_fixnum(
+            it.heap.hash_table(table).unwrap().size() as i64,
+        ))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fhash_table_test`.
+    S_HASH_TABLE_TEST = "hash-table-test", min 1;
+    fn f_hash_table_test(it, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        Ok(it.heap.hash_table(table).unwrap().test.name)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fhash_table_weakness`.
+    S_HASH_TABLE_WEAKNESS = "hash-table-weakness", min 1;
+    fn f_hash_table_weakness(it, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        Ok(it.heap.hash_table(table).unwrap().weakness.symbol())
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fhash_table_p`.
+    S_HASH_TABLE_P = "hash-table-p", min 1;
+    fn f_hash_table_p(it, obj) -> EvalResult {
+        Ok(if it.heap.is_hash_table(obj) {
+            Qt
+        } else {
+            Qnil
+        })
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fclrhash`.
+    S_CLRHASH = "clrhash", min 1;
+    fn f_clrhash(it, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        it.check_mutable_hash_table(table)?;
+        it.heap.hash_table_mut(table).unwrap().clear();
+        // Be compatible with XEmacs.
+        Ok(table)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fgethash`.
+    S_GETHASH = "gethash", min 2;
+    fn f_gethash(it, key, table, dflt) -> EvalResult {
+        it.check_hash_table(table)?;
+        match it.hash_lookup(table, key)? {
+            Some(i) => Ok(it.heap.hash_table(table).unwrap().value(i)),
+            None => Ok(dflt),
+        }
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fputhash`.
+    S_PUTHASH = "puthash", min 3;
+    fn f_puthash(it, key, value, table) -> EvalResult {
+        it.puthash(key, value, table)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fremhash`.
+    S_REMHASH = "remhash", min 2;
+    fn f_remhash(it, key, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        it.check_mutable_hash_table(table)?;
+        it.hash_remove_from_table(table, key)?;
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fmaphash` — `DOHASH_SAFE`: the size is re-read every iteration
+    /// since FUNCTION may mutate the table.
+    S_MAPHASH = "maphash", min 2;
+    fn f_maphash(it, function, table) -> EvalResult {
+        it.check_hash_table(table)?;
+        let mut i = 0usize;
+        loop {
+            let entry = {
+                let h = it.heap.hash_table(table).unwrap();
+                if i >= h.size() {
+                    break;
                 }
-                intervals.push((b, e, p));
-                pos = e;
+                if h.entry_used(i) {
+                    Some((h.key(i as HashIdx), h.value(i as HashIdx)))
+                } else {
+                    None
+                }
+            };
+            if let Some((k, v)) = entry {
+                it.call2(function, k, v)?;
             }
-            if pos < len {
-                intervals.push((pos, len, Qnil));
-            }
-            for (b, e, p) in intervals {
-                // C: hash_interval.
-                hash = sxhash_combine(hash, b as u64);
-                hash = sxhash_combine(hash, (e - b) as u64);
-                hash = sxhash_combine(hash, it.heap.sxhash(p));
-            }
+            i += 1;
         }
+        Ok(Qnil)
     }
-    Ok(reduce_emacs_uint_to_fixnum(hash))
 }
 
-/// C: `Finternal__hash_table_histogram`.
-fn f_internal_hash_table_histogram(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    let h = it.heap.hash_table(a[0]).unwrap();
-    let size = h.size();
-    let mut freq = vec![0i64; size];
-    for i in 0..h.index_size() {
-        let mut n = 0usize;
-        let mut j = h.index_at(i);
-        while j != -1 {
-            n += 1;
-            j = h.next_at(j);
-        }
-        if n > 0 {
-            freq[n - 1] += 1;
-        }
+crate::defsubr! {
+    /// C: `Fdefine_hash_table_test`.
+    S_DEFINE_HASH_TABLE_TEST = "define-hash-table-test", min 3;
+    fn f_define_hash_table_test(it, name, test, hash) -> EvalResult {
+        let value = it.heap.list(&[test, hash]);
+        it.fput(name, Qhash_table_test, value)
     }
-    let mut ret = Qnil;
-    for (i, &f) in freq.iter().enumerate() {
-        if f > 0 {
-            let pair = it.heap.cons(
-                LispObject::from_fixnum(i as i64 + 1),
-                LispObject::from_fixnum(f),
-            );
-            ret = it.heap.cons(pair, ret);
-        }
-    }
-    it.fnreverse(ret)
 }
 
-/// C: `Finternal__hash_table_buckets`.
-fn f_internal_hash_table_buckets(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    let mut buckets: Vec<Vec<(LispObject, u32)>> = Vec::new();
-    {
-        let h = it.heap.hash_table(a[0]).unwrap();
+crate::defsubr! {
+    /// C: `Fsxhash_eq`.
+    S_SXHASH_EQ = "sxhash-eq", min 1;
+    fn f_sxhash_eq(it, obj) -> EvalResult {
+        Ok(reduce_emacs_uint_to_fixnum(it.heap.sxhash_eq(obj)))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fsxhash_eql`.
+    S_SXHASH_EQL = "sxhash-eql", min 1;
+    fn f_sxhash_eql(it, obj) -> EvalResult {
+        Ok(reduce_emacs_uint_to_fixnum(it.heap.sxhash_eql(obj)))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fsxhash_equal`.
+    S_SXHASH_EQUAL = "sxhash-equal", min 1;
+    fn f_sxhash_equal(it, obj) -> EvalResult {
+        Ok(reduce_emacs_uint_to_fixnum(it.heap.sxhash(obj)))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fsxhash_equal_including_properties` — `sxhash`, then
+    /// `hash_interval` over every interval of a string (position, length,
+    /// plist hash). Our interval stand-in stores only the propertied
+    /// stretches; C's tree also has the default (nil-plist) intervals between
+    /// them, which are reconstructed here.
+    S_SXHASH_EQUAL_INCLUDING_PROPERTIES = "sxhash-equal-including-properties", min 1;
+    fn f_sxhash_equal_including_properties(it, obj) -> EvalResult {
+        let mut hash = it.heap.sxhash(obj);
+        if obj.is_string() {
+            let s = it.heap.string(obj);
+            let props = s.intervals().to_vec();
+            if !props.is_empty() {
+                let len = s.nchars();
+                let mut pos = 0usize;
+                let mut intervals: Vec<(usize, usize, LispObject)> = Vec::new();
+                for &(b, e, p) in &props {
+                    if pos < b {
+                        intervals.push((pos, b, Qnil));
+                    }
+                    intervals.push((b, e, p));
+                    pos = e;
+                }
+                if pos < len {
+                    intervals.push((pos, len, Qnil));
+                }
+                for (b, e, p) in intervals {
+                    // C: hash_interval.
+                    hash = sxhash_combine(hash, b as u64);
+                    hash = sxhash_combine(hash, (e - b) as u64);
+                    hash = sxhash_combine(hash, it.heap.sxhash(p));
+                }
+            }
+        }
+        Ok(reduce_emacs_uint_to_fixnum(hash))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Finternal__hash_table_histogram`.
+    S_INTERNAL_HASH_TABLE_HISTOGRAM = "internal--hash-table-histogram", min 1;
+    fn f_internal_hash_table_histogram(it, hash_table) -> EvalResult {
+        it.check_hash_table(hash_table)?;
+        let h = it.heap.hash_table(hash_table).unwrap();
+        let size = h.size();
+        let mut freq = vec![0i64; size];
         for i in 0..h.index_size() {
-            let mut bucket = Vec::new();
+            let mut n = 0usize;
             let mut j = h.index_at(i);
             while j != -1 {
-                bucket.push((h.key(j), h.hash_at(j)));
+                n += 1;
                 j = h.next_at(j);
             }
-            if !bucket.is_empty() {
-                buckets.push(bucket);
+            if n > 0 {
+                freq[n - 1] += 1;
             }
         }
-    }
-    // C builds each bucket by consing then nreverse: chain order.
-    let mut ret = Qnil;
-    for bucket in buckets {
-        let mut list = Qnil;
-        for (key, hash) in bucket.into_iter().rev() {
-            let pair = it.heap.cons(key, LispObject::from_fixnum(i64::from(hash)));
-            list = it.heap.cons(pair, list);
+        let mut ret = Qnil;
+        for (i, &f) in freq.iter().enumerate() {
+            if f > 0 {
+                let pair = it.heap.cons(
+                    LispObject::from_fixnum(i as i64 + 1),
+                    LispObject::from_fixnum(f),
+                );
+                ret = it.heap.cons(pair, ret);
+            }
         }
-        ret = it.heap.cons(list, ret);
+        it.fnreverse(ret)
     }
-    it.fnreverse(ret)
 }
 
-/// C: `Finternal__hash_table_index_size`.
-fn f_internal_hash_table_index_size(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_hash_table(a[0])?;
-    Ok(LispObject::from_fixnum(
-        it.heap.hash_table(a[0]).unwrap().index_size() as i64,
-    ))
+crate::defsubr! {
+    /// C: `Finternal__hash_table_buckets`.
+    S_INTERNAL_HASH_TABLE_BUCKETS = "internal--hash-table-buckets", min 1;
+    fn f_internal_hash_table_buckets(it, hash_table) -> EvalResult {
+        it.check_hash_table(hash_table)?;
+        let mut buckets: Vec<Vec<(LispObject, u32)>> = Vec::new();
+        {
+            let h = it.heap.hash_table(hash_table).unwrap();
+            for i in 0..h.index_size() {
+                let mut bucket = Vec::new();
+                let mut j = h.index_at(i);
+                while j != -1 {
+                    bucket.push((h.key(j), h.hash_at(j)));
+                    j = h.next_at(j);
+                }
+                if !bucket.is_empty() {
+                    buckets.push(bucket);
+                }
+            }
+        }
+        // C builds each bucket by consing then nreverse: chain order.
+        let mut ret = Qnil;
+        for bucket in buckets {
+            let mut list = Qnil;
+            for (key, hash) in bucket.into_iter().rev() {
+                let pair = it.heap.cons(key, LispObject::from_fixnum(i64::from(hash)));
+                list = it.heap.cons(pair, list);
+            }
+            ret = it.heap.cons(list, ret);
+        }
+        it.fnreverse(ret)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Finternal__hash_table_index_size`.
+    S_INTERNAL_HASH_TABLE_INDEX_SIZE = "internal--hash-table-index-size", min 1;
+    fn f_internal_hash_table_index_size(it, hash_table) -> EvalResult {
+        it.check_hash_table(hash_table)?;
+        Ok(LispObject::from_fixnum(
+            it.heap.hash_table(hash_table).unwrap().index_size() as i64,
+        ))
+    }
 }
 
 /// C: the hash table part of `syms_of_fns`.
 pub fn syms_of_hash(it: &mut Interp) {
-    it.defsubr("sxhash-eq", 1, 1, f_sxhash_eq);
-    it.defsubr("sxhash-eql", 1, 1, f_sxhash_eql);
-    it.defsubr("sxhash-equal", 1, 1, f_sxhash_equal);
-    it.defsubr(
-        "sxhash-equal-including-properties",
-        1,
-        1,
-        f_sxhash_equal_including_properties,
-    );
-    it.defsubr("make-hash-table", 0, MANY, f_make_hash_table);
-    it.defsubr("copy-hash-table", 1, 1, f_copy_hash_table);
-    it.defsubr("hash-table-count", 1, 1, f_hash_table_count);
-    it.defsubr("hash-table-rehash-size", 1, 1, f_hash_table_rehash_size);
-    it.defsubr(
-        "hash-table-rehash-threshold",
-        1,
-        1,
-        f_hash_table_rehash_threshold,
-    );
-    it.defsubr("hash-table-size", 1, 1, f_hash_table_size);
-    it.defsubr("hash-table-test", 1, 1, f_hash_table_test);
-    it.defsubr("hash-table-weakness", 1, 1, f_hash_table_weakness);
-    it.defsubr("hash-table-p", 1, 1, f_hash_table_p);
-    it.defsubr("clrhash", 1, 1, f_clrhash);
-    it.defsubr("gethash", 2, 3, f_gethash);
-    it.defsubr("puthash", 3, 3, f_puthash);
-    it.defsubr("remhash", 2, 2, f_remhash);
-    it.defsubr("maphash", 2, 2, f_maphash);
-    it.defsubr("define-hash-table-test", 3, 3, f_define_hash_table_test);
-    it.defsubr(
-        "internal--hash-table-histogram",
-        1,
-        1,
-        f_internal_hash_table_histogram,
-    );
-    it.defsubr(
-        "internal--hash-table-buckets",
-        1,
-        1,
-        f_internal_hash_table_buckets,
-    );
-    it.defsubr(
-        "internal--hash-table-index-size",
-        1,
-        1,
-        f_internal_hash_table_index_size,
-    );
+    it.register_subrs(&[
+        S_SXHASH_EQ,
+        S_SXHASH_EQL,
+        S_SXHASH_EQUAL,
+        S_SXHASH_EQUAL_INCLUDING_PROPERTIES,
+        S_MAKE_HASH_TABLE,
+        S_COPY_HASH_TABLE,
+        S_HASH_TABLE_COUNT,
+        S_HASH_TABLE_REHASH_SIZE,
+        S_HASH_TABLE_REHASH_THRESHOLD,
+        S_HASH_TABLE_SIZE,
+        S_HASH_TABLE_TEST,
+        S_HASH_TABLE_WEAKNESS,
+        S_HASH_TABLE_P,
+        S_CLRHASH,
+        S_GETHASH,
+        S_PUTHASH,
+        S_REMHASH,
+        S_MAPHASH,
+        S_DEFINE_HASH_TABLE_TEST,
+        S_INTERNAL_HASH_TABLE_HISTOGRAM,
+        S_INTERNAL_HASH_TABLE_BUCKETS,
+        S_INTERNAL_HASH_TABLE_INDEX_SIZE,
+    ]);
 }

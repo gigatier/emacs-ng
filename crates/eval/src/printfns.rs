@@ -208,39 +208,56 @@ impl Interp {
     }
 }
 
-fn f_prin1(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    // OVERRIDES (a[2]) — print-variable overrides — are not supported yet.
-    it.prin1(a[0], a[1])
+crate::defsubr! {
+    S_PRIN1 = "prin1", min 1;
+    fn f_prin1(it, object, printcharfun, overrides) -> EvalResult {
+        // OVERRIDES (overrides) — print-variable overrides — are not supported yet.
+        it.prin1(object, printcharfun)
+    }
 }
-fn f_princ(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.princ(a[0], a[1])
+crate::defsubr! {
+    S_PRINC = "princ", min 1;
+    fn f_princ(it, object, printcharfun) -> EvalResult {
+        it.princ(object, printcharfun)
+    }
 }
-fn f_print(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.write_to_stream(a[1], b"\n")?;
-    it.prin1(a[0], a[1])?;
-    it.write_to_stream(a[1], b"\n")?;
-    Ok(a[0])
+crate::defsubr! {
+    S_PRINT = "print", min 1;
+    fn f_print(it, object, printcharfun) -> EvalResult {
+        it.write_to_stream(printcharfun, b"\n")?;
+        it.prin1(object, printcharfun)?;
+        it.write_to_stream(printcharfun, b"\n")?;
+        Ok(object)
+    }
 }
-/// C: `Fterpri` — ENSURE is meaningful only for buffers.
-fn f_terpri(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.write_to_stream(a[0], b"\n")?;
-    Ok(Qt)
+crate::defsubr! {
+    /// C: `Fterpri` — ENSURE is meaningful only for buffers.
+    S_TERPRI = "terpri", min 0;
+    fn f_terpri(it, printcharfun, _ensure) -> EvalResult {
+        it.write_to_stream(printcharfun, b"\n")?;
+        Ok(Qt)
+    }
 }
-/// C: `Fprin1_to_string` — prints with `Vprin1_to_string_buffer` current.
-fn f_prin1_to_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (object, noescape) = (a[0], a[1]);
-    let bytes = it.with_prin1_buffer(|it| {
-        let flags = it.print_flags();
-        if noescape.is_nil() {
-            prin1_to_bytes(&it.heap, object, &flags)
-        } else {
-            princ_to_bytes(&it.heap, object, &flags)
-        }
-    });
-    Ok(it.make_string_from_internal(&bytes))
+crate::defsubr! {
+    /// C: `Fprin1_to_string` — prints with `Vprin1_to_string_buffer` current.
+    S_PRIN1_TO_STRING = "prin1-to-string", min 1;
+    fn f_prin1_to_string(it, object, noescape, _overrides) -> EvalResult {
+        let bytes = it.with_prin1_buffer(|it| {
+            let flags = it.print_flags();
+            if noescape.is_nil() {
+                prin1_to_bytes(&it.heap, object, &flags)
+            } else {
+                princ_to_bytes(&it.heap, object, &flags)
+            }
+        });
+        Ok(it.make_string_from_internal(&bytes))
+    }
 }
-fn f_error_message_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.error_message_string(a[0])
+crate::defsubr! {
+    S_ERROR_MESSAGE_STRING = "error-message-string", min 1;
+    fn f_error_message_string(it, obj) -> EvalResult {
+        it.error_message_string(obj)
+    }
 }
 /// C: `printchar`'s `CHAR_STRING (ch, str)` on an `int` argument taken
 /// from a fixnum: the value is truncated to 32 bits, modifier bits are
@@ -266,11 +283,14 @@ fn fixnum_char_bytes(it: &mut Interp, character: LispObject) -> Result<Vec<u8>, 
     Ok(bytes)
 }
 
-/// C: `Fexternal_debugging_output` — write CHARACTER to stderr.
-fn f_external_debugging_output(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let bytes = fixnum_char_bytes(it, a[0])?;
-    it.write_to_stream(Qexternal_debugging_output, &bytes)?;
-    Ok(a[0])
+crate::defsubr! {
+    /// C: `Fexternal_debugging_output` — write CHARACTER to stderr.
+    S_EXTERNAL_DEBUGGING_OUTPUT = "external-debugging-output", min 1;
+    fn f_external_debugging_output(it, character) -> EvalResult {
+        let bytes = fixnum_char_bytes(it, character)?;
+        it.write_to_stream(Qexternal_debugging_output, &bytes)?;
+        Ok(character)
+    }
 }
 
 /// C: `syms_of_print` (ported subset).
@@ -292,35 +312,37 @@ pub fn syms_of_print(it: &mut Interp) {
     let v = it.heap.intern("print-symbols-bare");
     it.defvar_bool(v, false);
 
-    it.defsubr("prin1", 1, 3, f_prin1);
-    it.defsubr("princ", 1, 2, f_princ);
-    it.defsubr("print", 1, 2, f_print);
-    it.defsubr("terpri", 0, 2, f_terpri);
-    it.defsubr("prin1-to-string", 1, 3, f_prin1_to_string);
-    it.defsubr("error-message-string", 1, 1, f_error_message_string);
-    it.defsubr(
-        "external-debugging-output",
-        1,
-        1,
-        f_external_debugging_output,
-    );
+    it.register_subrs(&[
+        S_PRIN1,
+        S_PRINC,
+        S_PRINT,
+        S_TERPRI,
+        S_PRIN1_TO_STRING,
+        S_ERROR_MESSAGE_STRING,
+        S_EXTERNAL_DEBUGGING_OUTPUT,
+    ]);
 }
 
-/// C: `Fwrite_char` — output CHARACTER to PRINTCHARFUN.
-fn f_write_char(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let bytes = fixnum_char_bytes(it, a[0])?;
-    it.write_to_stream(a[1], &bytes)?;
-    Ok(a[0])
+crate::defsubr! {
+    /// C: `Fwrite_char` — output CHARACTER to PRINTCHARFUN.
+    S_WRITE_CHAR = "write-char", min 1;
+    fn f_write_char(it, character, printcharfun) -> EvalResult {
+        let bytes = fixnum_char_bytes(it, character)?;
+        it.write_to_stream(printcharfun, &bytes)?;
+        Ok(character)
+    }
 }
 
-/// C: `Fflush_standard_output`.
-fn f_flush_standard_output(it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    it.flush_out();
-    Ok(Qnil)
+crate::defsubr! {
+    /// C: `Fflush_standard_output`.
+    S_FLUSH_STANDARD_OUTPUT = "flush-standard-output", min 0;
+    fn f_flush_standard_output(it) -> EvalResult {
+        it.flush_out();
+        Ok(Qnil)
+    }
 }
 
 /// C: the remaining `syms_of_print` DEFUNs.
 pub fn syms_of_print_2(it: &mut Interp) {
-    it.defsubr("write-char", 1, 2, f_write_char);
-    it.defsubr("flush-standard-output", 0, 0, f_flush_standard_output);
+    it.register_subrs(&[S_WRITE_CHAR, S_FLUSH_STANDARD_OUTPUT]);
 }

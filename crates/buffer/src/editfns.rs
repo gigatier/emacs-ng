@@ -79,44 +79,58 @@ pub fn set_point_from_marker(it: &mut Interp, marker: LispObject) -> R {
 // Position primitives.
 // ----------------------------------------------------------------------
 
-/// C: `Fpoint`.
-fn f_point(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(fix(cur(it).pt))
-}
-
-/// C: `Fgoto_char`.
-fn f_goto_char(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let position = a[0];
-    if it.heap.is_marker(position) {
-        set_point_from_marker(it, position)?;
-    } else if let Some(n) = position.as_fixnum() {
-        let (begv, zv) = (cur(it).begv as i64, cur(it).zv as i64);
-        set_point(it, clip_to_bounds(begv, n, zv) as usize);
-    } else {
-        return Err(it.wrong_type_argument(Qinteger_or_marker_p, position));
+eval::defsubr! {
+    /// C: `Fpoint`.
+    S_POINT = "point", min 0;
+    fn f_point(it) -> eval::EvalResult {
+        Ok(fix(cur(it).pt))
     }
-    Ok(position)
 }
 
-/// C: `Fpoint_min`.
-fn f_point_min(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(fix(cur(it).begv))
+eval::defsubr! {
+    /// C: `Fgoto_char`.
+    S_GOTO_CHAR = "goto-char", min 1;
+    fn f_goto_char(it, position) -> eval::EvalResult {
+        if it.heap.is_marker(position) {
+            set_point_from_marker(it, position)?;
+        } else if let Some(n) = position.as_fixnum() {
+            let (begv, zv) = (cur(it).begv as i64, cur(it).zv as i64);
+            set_point(it, clip_to_bounds(begv, n, zv) as usize);
+        } else {
+            return Err(it.wrong_type_argument(Qinteger_or_marker_p, position));
+        }
+        Ok(position)
+    }
 }
 
-/// C: `Fpoint_max`.
-fn f_point_max(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(fix(cur(it).zv))
+eval::defsubr! {
+    /// C: `Fpoint_min`.
+    S_POINT_MIN = "point-min", min 0;
+    fn f_point_min(it) -> eval::EvalResult {
+        Ok(fix(cur(it).begv))
+    }
 }
 
-/// C: `Fbuffer_size`.
-fn f_buffer_size(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let b = if a[0].is_nil() {
-        it.current_buffer
-    } else {
-        it.check_buffer(a[0])?;
-        a[0]
-    };
-    Ok(fix(buf(it, b).text.z - BEG))
+eval::defsubr! {
+    /// C: `Fpoint_max`.
+    S_POINT_MAX = "point-max", min 0;
+    fn f_point_max(it) -> eval::EvalResult {
+        Ok(fix(cur(it).zv))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fbuffer_size`.
+    S_BUFFER_SIZE = "buffer-size", min 0;
+    fn f_buffer_size(it, buffer) -> eval::EvalResult {
+        let b = if buffer.is_nil() {
+            it.current_buffer
+        } else {
+            it.check_buffer(buffer)?;
+            buffer
+        };
+        Ok(fix(buf(it, b).text.z - BEG))
+    }
 }
 
 /// C: `region_limit`.
@@ -141,160 +155,201 @@ fn region_limit(it: &mut Interp, beginningp: bool) -> eval::EvalResult {
     }))
 }
 
-fn f_region_beginning(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    region_limit(it, true)
-}
-
-fn f_region_end(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    region_limit(it, false)
-}
-
-/// C: `Fgap_position`.
-fn f_gap_position(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(fix(cur(it).text.gpt))
-}
-
-/// C: `Fgap_size`.
-fn f_gap_size(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(fix(cur(it).text.gap_size))
-}
-
-/// C: `Fposition_bytes`.
-fn f_position_bytes(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let pos = fix_position(it, a[0])?;
-    let z = cur(it).text.z as i64;
-    if !(BEG as i64 <= pos && pos <= z) {
-        return Ok(Qnil);
-    }
-    Ok(fix(cur(it).charpos_to_bytepos(pos as usize)))
-}
-
-/// C: `Fbyte_to_position`.
-fn f_byte_to_position(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let mut pos_byte = it.check_fixnum(a[0])?;
-    let b = cur(it);
-    if pos_byte < BEG_BYTE as i64 || pos_byte > b.text.z_byte as i64 {
-        return Ok(Qnil);
-    }
-    if b.text.z != b.text.z_byte {
-        // There are multibyte characters in the buffer. The argument of
-        // BYTE_TO_CHAR must be a byte position at a character boundary,
-        // so search for the start of the current character.
-        while pos_byte > BEG_BYTE as i64
-            && pos_byte < b.text.z_byte as i64
-            && b.text.fetch_byte(pos_byte as usize) & 0xC0 == 0x80
-        {
-            pos_byte -= 1;
-        }
-    }
-    Ok(fix(b.bytepos_to_charpos(pos_byte as usize)))
-}
-
-/// C: `Ffollowing_char`.
-fn f_following_char(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let b = cur(it);
-    Ok(if b.pt >= b.zv {
-        fix(0)
-    } else {
-        fix(b.fetch_char(b.pt_byte) as usize)
-    })
-}
-
-/// C: `Fprevious_char`.
-fn f_preceding_char(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let b = cur(it);
-    if b.pt <= b.begv {
-        return Ok(fix(0));
-    }
-    if b.multibyte() {
-        let pos = b.pt_byte - b.text.prev_char_len(b.pt_byte);
-        Ok(fix(b.fetch_char(pos) as usize))
-    } else {
-        Ok(fix(b.text.fetch_byte(b.pt_byte - 1) as usize))
+eval::defsubr! {
+    S_REGION_BEGINNING = "region-beginning", min 0;
+    fn f_region_beginning(it) -> eval::EvalResult {
+        region_limit(it, true)
     }
 }
 
-fn f_bobp(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(bool_to_lisp(cur(it).pt == cur(it).begv))
+eval::defsubr! {
+    S_REGION_END = "region-end", min 0;
+    fn f_region_end(it) -> eval::EvalResult {
+        region_limit(it, false)
+    }
 }
 
-fn f_eobp(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    Ok(bool_to_lisp(cur(it).pt == cur(it).zv))
+eval::defsubr! {
+    /// C: `Fgap_position`.
+    S_GAP_POSITION = "gap-position", min 0;
+    fn f_gap_position(it) -> eval::EvalResult {
+        Ok(fix(cur(it).text.gpt))
+    }
 }
 
-/// C: `Fbolp`.
-fn f_bolp(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let b = cur(it);
-    Ok(bool_to_lisp(
-        b.pt == b.begv || b.text.fetch_byte(b.pt_byte - 1) == b'\n',
-    ))
+eval::defsubr! {
+    /// C: `Fgap_size`.
+    S_GAP_SIZE = "gap-size", min 0;
+    fn f_gap_size(it) -> eval::EvalResult {
+        Ok(fix(cur(it).text.gap_size))
+    }
 }
 
-/// C: `Feolp`.
-fn f_eolp(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let b = cur(it);
-    Ok(bool_to_lisp(
-        b.pt == b.zv || b.text.fetch_byte(b.pt_byte) == b'\n',
-    ))
-}
-
-/// C: `Fchar_after`.
-fn f_char_after(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let pos = a[0];
-    let pos_byte;
-    if pos.is_nil() {
-        let b = cur(it);
-        pos_byte = b.pt_byte;
-        if pos_byte < b.begv_byte || pos_byte >= b.zv_byte {
+eval::defsubr! {
+    /// C: `Fposition_bytes`.
+    S_POSITION_BYTES = "position-bytes", min 1;
+    fn f_position_bytes(it, position) -> eval::EvalResult {
+        let pos = fix_position(it, position)?;
+        let z = cur(it).text.z as i64;
+        if !(BEG as i64 <= pos && pos <= z) {
             return Ok(Qnil);
         }
-    } else if it.heap.is_marker(pos) {
-        pos_byte = it.marker_byte_position(pos)?;
-        let b = cur(it);
-        if pos_byte < b.begv_byte || pos_byte >= b.zv_byte {
-            return Ok(Qnil);
-        }
-    } else {
-        let p = fix_position(it, pos)?;
-        let b = cur(it);
-        if !(b.begv as i64 <= p && p < b.zv as i64) {
-            return Ok(Qnil);
-        }
-        pos_byte = b.charpos_to_bytepos(p as usize);
+        Ok(fix(cur(it).charpos_to_bytepos(pos as usize)))
     }
-    Ok(fix(cur(it).fetch_char(pos_byte) as usize))
 }
 
-/// C: `Fchar_before`.
-fn f_char_before(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let mut pos = a[0];
-    let mut pos_byte = 0usize;
-    if pos.is_nil() {
-        pos_byte = cur(it).pt_byte;
-        pos = fix(cur(it).pt);
+eval::defsubr! {
+    /// C: `Fbyte_to_position`.
+    S_BYTE_TO_POSITION = "byte-to-position", min 1;
+    fn f_byte_to_position(it, bytepos) -> eval::EvalResult {
+        let mut pos_byte = it.check_fixnum(bytepos)?;
+        let b = cur(it);
+        if pos_byte < BEG_BYTE as i64 || pos_byte > b.text.z_byte as i64 {
+            return Ok(Qnil);
+        }
+        if b.text.z != b.text.z_byte {
+            // There are multibyte characters in the buffer. The argument of
+            // BYTE_TO_CHAR must be a byte position at a character boundary,
+            // so search for the start of the current character.
+            while pos_byte > BEG_BYTE as i64
+                && pos_byte < b.text.z_byte as i64
+                && b.text.fetch_byte(pos_byte as usize) & 0xC0 == 0x80
+            {
+                pos_byte -= 1;
+            }
+        }
+        Ok(fix(b.bytepos_to_charpos(pos_byte as usize)))
     }
-    if it.heap.is_marker(pos) {
-        pos_byte = it.marker_byte_position(pos)?;
+}
+
+eval::defsubr! {
+    /// C: `Ffollowing_char`.
+    S_FOLLOWING_CHAR = "following-char", min 0;
+    fn f_following_char(it) -> eval::EvalResult {
         let b = cur(it);
-        if pos_byte <= b.begv_byte || pos_byte > b.zv_byte {
-            return Ok(Qnil);
-        }
-    } else {
-        let p = fix_position(it, pos)?;
+        Ok(if b.pt >= b.zv {
+            fix(0)
+        } else {
+            fix(b.fetch_char(b.pt_byte) as usize)
+        })
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fprevious_char`.
+    S_PRECEDING_CHAR = "preceding-char", min 0;
+    fn f_preceding_char(it) -> eval::EvalResult {
         let b = cur(it);
-        if !((b.begv as i64) < p && p <= b.zv as i64) {
-            return Ok(Qnil);
+        if b.pt <= b.begv {
+            return Ok(fix(0));
         }
-        if pos_byte == 0 || a[0].is_fixnum() {
+        if b.multibyte() {
+            let pos = b.pt_byte - b.text.prev_char_len(b.pt_byte);
+            Ok(fix(b.fetch_char(pos) as usize))
+        } else {
+            Ok(fix(b.text.fetch_byte(b.pt_byte - 1) as usize))
+        }
+    }
+}
+
+eval::defsubr! {
+    S_BOBP = "bobp", min 0;
+    fn f_bobp(it) -> eval::EvalResult {
+        Ok(bool_to_lisp(cur(it).pt == cur(it).begv))
+    }
+}
+
+eval::defsubr! {
+    S_EOBP = "eobp", min 0;
+    fn f_eobp(it) -> eval::EvalResult {
+        Ok(bool_to_lisp(cur(it).pt == cur(it).zv))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fbolp`.
+    S_BOLP = "bolp", min 0;
+    fn f_bolp(it) -> eval::EvalResult {
+        let b = cur(it);
+        Ok(bool_to_lisp(
+            b.pt == b.begv || b.text.fetch_byte(b.pt_byte - 1) == b'\n',
+        ))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Feolp`.
+    S_EOLP = "eolp", min 0;
+    fn f_eolp(it) -> eval::EvalResult {
+        let b = cur(it);
+        Ok(bool_to_lisp(
+            b.pt == b.zv || b.text.fetch_byte(b.pt_byte) == b'\n',
+        ))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Fchar_after`.
+    S_CHAR_AFTER = "char-after", min 0;
+    fn f_char_after(it, pos) -> eval::EvalResult {
+        let pos_byte;
+        if pos.is_nil() {
+            let b = cur(it);
+            pos_byte = b.pt_byte;
+            if pos_byte < b.begv_byte || pos_byte >= b.zv_byte {
+                return Ok(Qnil);
+            }
+        } else if it.heap.is_marker(pos) {
+            pos_byte = it.marker_byte_position(pos)?;
+            let b = cur(it);
+            if pos_byte < b.begv_byte || pos_byte >= b.zv_byte {
+                return Ok(Qnil);
+            }
+        } else {
+            let p = fix_position(it, pos)?;
+            let b = cur(it);
+            if !(b.begv as i64 <= p && p < b.zv as i64) {
+                return Ok(Qnil);
+            }
             pos_byte = b.charpos_to_bytepos(p as usize);
         }
+        Ok(fix(cur(it).fetch_char(pos_byte) as usize))
     }
-    let b = cur(it);
-    if b.multibyte() {
-        let p = pos_byte - b.text.prev_char_len(pos_byte);
-        Ok(fix(b.fetch_char(p) as usize))
-    } else {
-        Ok(fix(b.text.fetch_byte(pos_byte - 1) as usize))
+}
+
+eval::defsubr! {
+    /// C: `Fchar_before`.
+    S_CHAR_BEFORE = "char-before", min 0;
+    fn f_char_before(it, arg0) -> eval::EvalResult {
+        let mut pos = arg0;
+        let mut pos_byte = 0usize;
+        if pos.is_nil() {
+            pos_byte = cur(it).pt_byte;
+            pos = fix(cur(it).pt);
+        }
+        if it.heap.is_marker(pos) {
+            pos_byte = it.marker_byte_position(pos)?;
+            let b = cur(it);
+            if pos_byte <= b.begv_byte || pos_byte > b.zv_byte {
+                return Ok(Qnil);
+            }
+        } else {
+            let p = fix_position(it, pos)?;
+            let b = cur(it);
+            if !((b.begv as i64) < p && p <= b.zv as i64) {
+                return Ok(Qnil);
+            }
+            if pos_byte == 0 || arg0.is_fixnum() {
+                pos_byte = b.charpos_to_bytepos(p as usize);
+            }
+        }
+        let b = cur(it);
+        if b.multibyte() {
+            let p = pos_byte - b.text.prev_char_len(pos_byte);
+            Ok(fix(b.fetch_char(p) as usize))
+        } else {
+            Ok(fix(b.text.fetch_byte(pos_byte - 1) as usize))
+        }
     }
 }
 
@@ -333,92 +388,109 @@ fn general_insert_function(
     Ok(())
 }
 
-fn f_insert(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    general_insert_function(it, insert, insert_from_string, false, a)?;
-    Ok(Qnil)
-}
-
-fn f_insert_and_inherit(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    general_insert_function(it, insert_and_inherit, insert_from_string, true, a)?;
-    Ok(Qnil)
-}
-
-fn f_insert_before_markers(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    general_insert_function(
-        it,
-        insert_before_markers,
-        insert_from_string_before_markers,
-        false,
-        a,
-    )?;
-    Ok(Qnil)
-}
-
-fn f_insert_before_markers_and_inherit(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    general_insert_function(
-        it,
-        insert_before_markers_and_inherit,
-        insert_from_string_before_markers,
-        true,
-        a,
-    )?;
-    Ok(Qnil)
-}
-
-/// C: `Finsert_char`.
-fn f_insert_char(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (character, count, inherit) = (a[0], a[1], a[2]);
-    let c = it.check_character(character)?;
-    let count = if count.is_nil() {
-        1
-    } else {
-        it.check_fixnum(count)?
-    };
-    let mut s = Vec::new();
-    if cur(it).multibyte() {
-        character::char_string(c, &mut s);
-    } else {
-        s.push(c as u8);
+eval::defsubr! {
+    S_INSERT = "insert", min 0;
+    fn f_insert(it, &rest a) -> eval::EvalResult {
+        general_insert_function(it, insert, insert_from_string, false, a)?;
+        Ok(Qnil)
     }
-    let len = s.len();
-    if count <= 0 {
-        return Ok(Qnil);
+}
+
+eval::defsubr! {
+    S_INSERT_AND_INHERIT = "insert-and-inherit", min 0;
+    fn f_insert_and_inherit(it, &rest a) -> eval::EvalResult {
+        general_insert_function(it, insert_and_inherit, insert_from_string, true, a)?;
+        Ok(Qnil)
     }
-    if ((BUF_BYTES_MAX / len) as i64) < count {
-        return Err(it.error("Maximum buffer size exceeded"));
+}
+
+eval::defsubr! {
+    S_INSERT_BEFORE_MARKERS = "insert-before-markers", min 0;
+    fn f_insert_before_markers(it, &rest a) -> eval::EvalResult {
+        general_insert_function(
+            it,
+            insert_before_markers,
+            insert_from_string_before_markers,
+            false,
+            a,
+        )?;
+        Ok(Qnil)
     }
-    let n = count as usize * len;
-    // C inserts in chunks of at most 4000 bytes.
-    let stringlen = n.min(4000 - 4000 % len);
-    let chunk: Vec<u8> = s.iter().cycle().take(stringlen).copied().collect();
-    let mut n = n;
-    while n > stringlen {
-        if inherit.is_nil() {
-            insert(it, &chunk)?;
+}
+
+eval::defsubr! {
+    S_INSERT_BEFORE_MARKERS_AND_INHERIT = "insert-before-markers-and-inherit", min 0;
+    fn f_insert_before_markers_and_inherit(it, &rest a) -> eval::EvalResult {
+        general_insert_function(
+            it,
+            insert_before_markers_and_inherit,
+            insert_from_string_before_markers,
+            true,
+            a,
+        )?;
+        Ok(Qnil)
+    }
+}
+
+eval::defsubr! {
+    /// C: `Finsert_char`.
+    S_INSERT_CHAR = "insert-char", min 1;
+    fn f_insert_char(it, character, count, inherit) -> eval::EvalResult {
+        let c = it.check_character(character)?;
+        let count = if count.is_nil() {
+            1
         } else {
-            insert_and_inherit(it, &chunk)?;
+            it.check_fixnum(count)?
+        };
+        let mut s = Vec::new();
+        if cur(it).multibyte() {
+            character::char_string(c, &mut s);
+        } else {
+            s.push(c as u8);
         }
-        n -= stringlen;
+        let len = s.len();
+        if count <= 0 {
+            return Ok(Qnil);
+        }
+        if ((BUF_BYTES_MAX / len) as i64) < count {
+            return Err(it.error("Maximum buffer size exceeded"));
+        }
+        let n = count as usize * len;
+        // C inserts in chunks of at most 4000 bytes.
+        let stringlen = n.min(4000 - 4000 % len);
+        let chunk: Vec<u8> = s.iter().cycle().take(stringlen).copied().collect();
+        let mut n = n;
+        while n > stringlen {
+            if inherit.is_nil() {
+                insert(it, &chunk)?;
+            } else {
+                insert_and_inherit(it, &chunk)?;
+            }
+            n -= stringlen;
+        }
+        if inherit.is_nil() {
+            insert(it, &chunk[..n])?;
+        } else {
+            insert_and_inherit(it, &chunk[..n])?;
+        }
+        Ok(Qnil)
     }
-    if inherit.is_nil() {
-        insert(it, &chunk[..n])?;
-    } else {
-        insert_and_inherit(it, &chunk[..n])?;
-    }
-    Ok(Qnil)
 }
 
-/// C: `Finsert_byte`.
-fn f_insert_byte(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let mut byte = a[0];
-    let n = it.check_fixnum(byte)?;
-    if !(0..=255).contains(&n) {
-        return Err(it.args_out_of_range_3(byte, fix(0), fix(255)));
+eval::defsubr! {
+    /// C: `Finsert_byte`.
+    S_INSERT_BYTE = "insert-byte", min 2;
+    fn f_insert_byte(it, arg0, count, inherit) -> eval::EvalResult {
+        let mut byte = arg0;
+        let n = it.check_fixnum(byte)?;
+        if !(0..=255).contains(&n) {
+            return Err(it.args_out_of_range_3(byte, fix(0), fix(255)));
+        }
+        if n >= 128 && cur(it).multibyte() {
+            byte = fix(character::byte8_to_char(n as u8) as usize);
+        }
+        f_insert_char(it, &[byte, count, inherit])
     }
-    if n >= 128 && cur(it).multibyte() {
-        byte = fix(character::byte8_to_char(n as u8) as usize);
-    }
-    f_insert_char(it, &[byte, a[1], a[2]])
 }
 
 // ----------------------------------------------------------------------
@@ -473,154 +545,170 @@ pub fn validate_region(
     Ok((beg as usize, end as usize))
 }
 
-fn f_buffer_substring(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (b, e) = validate_region(it, a[0], a[1])?;
-    Ok(make_buffer_string(it, b, e, true))
+eval::defsubr! {
+    S_BUFFER_SUBSTRING = "buffer-substring", min 2;
+    fn f_buffer_substring(it, start, end) -> eval::EvalResult {
+        let (b, e) = validate_region(it, start, end)?;
+        Ok(make_buffer_string(it, b, e, true))
+    }
 }
 
-fn f_buffer_substring_no_properties(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (b, e) = validate_region(it, a[0], a[1])?;
-    Ok(make_buffer_string(it, b, e, false))
+eval::defsubr! {
+    S_BUFFER_SUBSTRING_NO_PROPERTIES = "buffer-substring-no-properties", min 2;
+    fn f_buffer_substring_no_properties(it, start, end) -> eval::EvalResult {
+        let (b, e) = validate_region(it, start, end)?;
+        Ok(make_buffer_string(it, b, e, false))
+    }
 }
 
-fn f_buffer_string(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let (begv, begv_byte, zv, zv_byte) = {
-        let b = cur(it);
-        (b.begv, b.begv_byte, b.zv, b.zv_byte)
-    };
-    Ok(make_buffer_string_both(
-        it, begv, begv_byte, zv, zv_byte, true,
-    ))
-}
-
-/// C: `Finsert_buffer_substring`.
-fn f_insert_buffer_substring(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (buffer, start, end) = (a[0], a[1], a[2]);
-    let bp = get_buffer(it, buffer)?;
-    if bp.is_nil() {
-        return Err(nsberror(it, buffer));
-    }
-    if !it.heap.is_live_buffer(bp) {
-        return Err(it.error("Selecting deleted buffer"));
-    }
-    let (bbegv, bzv) = (buf(it, bp).begv as i64, buf(it, bp).zv as i64);
-    let mut b = if start.is_nil() {
-        bbegv
-    } else {
-        fix_position(it, start)?
-    };
-    let mut e = if end.is_nil() {
-        bzv
-    } else {
-        fix_position(it, end)?
-    };
-    if b > e {
-        std::mem::swap(&mut b, &mut e);
-    }
-    if !(bbegv <= b && e <= bzv) {
-        return Err(it.args_out_of_range(start, end));
-    }
-    // C: update_buffer_properties (buffer-access-fontify-functions) —
-    // runs only when that variable is non-nil (later).
-    insert_from_buffer(it, bp, b as usize, (e - b) as usize, false)?;
-    Ok(Qnil)
-}
-
-/// C: `Fcompare_buffer_substrings` (the case table translation arrives
-/// with char-tables; `case-fold-search` is honored as ASCII folding).
-fn f_compare_buffer_substrings(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let case_fold = !it.var(Qcase_fold_search).is_nil();
-    let mut bufs = [Qnil; 2];
-    let mut ranges = [(0usize, 0usize); 2];
-    for k in 0..2 {
-        let (buffer, start, end) = (a[k * 3], a[k * 3 + 1], a[k * 3 + 2]);
-        let bp = if buffer.is_nil() {
-            it.current_buffer
-        } else {
-            let b = get_buffer(it, buffer)?;
-            if b.is_nil() {
-                return Err(nsberror(it, buffer));
-            }
-            if !it.heap.is_live_buffer(b) {
-                return Err(it.error("Selecting deleted buffer"));
-            }
-            b
+eval::defsubr! {
+    S_BUFFER_STRING = "buffer-string", min 0;
+    fn f_buffer_string(it) -> eval::EvalResult {
+        let (begv, begv_byte, zv, zv_byte) = {
+            let b = cur(it);
+            (b.begv, b.begv_byte, b.zv, b.zv_byte)
         };
+        Ok(make_buffer_string_both(
+            it, begv, begv_byte, zv, zv_byte, true,
+        ))
+    }
+}
+
+eval::defsubr! {
+    /// C: `Finsert_buffer_substring`.
+    S_INSERT_BUFFER_SUBSTRING = "insert-buffer-substring", min 1;
+    fn f_insert_buffer_substring(it, buffer, start, end) -> eval::EvalResult {
+        let bp = get_buffer(it, buffer)?;
+        if bp.is_nil() {
+            return Err(nsberror(it, buffer));
+        }
+        if !it.heap.is_live_buffer(bp) {
+            return Err(it.error("Selecting deleted buffer"));
+        }
         let (bbegv, bzv) = (buf(it, bp).begv as i64, buf(it, bp).zv as i64);
-        let mut begp = if start.is_nil() {
+        let mut b = if start.is_nil() {
             bbegv
         } else {
             fix_position(it, start)?
         };
-        let mut endp = if end.is_nil() {
+        let mut e = if end.is_nil() {
             bzv
         } else {
             fix_position(it, end)?
         };
-        if begp > endp {
-            std::mem::swap(&mut begp, &mut endp);
+        if b > e {
+            std::mem::swap(&mut b, &mut e);
         }
-        if !(bbegv <= begp && begp <= endp && endp <= bzv) {
+        if !(bbegv <= b && e <= bzv) {
             return Err(it.args_out_of_range(start, end));
         }
-        bufs[k] = bp;
-        ranges[k] = (begp as usize, endp as usize);
+        // C: update_buffer_properties (buffer-access-fontify-functions) —
+        // runs only when that variable is non-nil (later).
+        insert_from_buffer(it, bp, b as usize, (e - b) as usize, false)?;
+        Ok(Qnil)
     }
-    let (mut i1, endp1) = ranges[0];
-    let (mut i2, endp2) = ranges[1];
-    let mut i1_byte = buf(it, bufs[0]).charpos_to_bytepos(i1);
-    let mut i2_byte = buf(it, bufs[1]).charpos_to_bytepos(i2);
-    let mut chars: i64 = 0;
-    while i1 < endp1 && i2 < endp2 {
-        let mut c1;
-        let mut c2;
+}
+
+eval::defsubr! {
+    /// C: `Fcompare_buffer_substrings` (the case table translation arrives
+    /// with char-tables; `case-fold-search` is honored as ASCII folding).
+    S_COMPARE_BUFFER_SUBSTRINGS = "compare-buffer-substrings", min 6;
+    fn f_compare_buffer_substrings(it, buffer1, start1, end1, buffer2, start2, end2) -> eval::EvalResult {
+        let case_fold = !it.var(Qcase_fold_search).is_nil();
+        let mut bufs = [Qnil; 2];
+        let mut ranges = [(0usize, 0usize); 2];
+        for (k, (buffer, start, end)) in [(buffer1, start1, end1), (buffer2, start2, end2)]
+            .into_iter()
+            .enumerate()
         {
-            let b1 = buf(it, bufs[0]);
-            if b1.multibyte() {
-                c1 = b1.text.fetch_multibyte_char(i1_byte);
-                i1_byte += b1.text.next_char_len(i1_byte);
+            let bp = if buffer.is_nil() {
+                it.current_buffer
             } else {
-                c1 = character::make_char_multibyte(u32::from(b1.text.fetch_byte(i1)));
-            }
-            i1 += 1;
-        }
-        {
-            let b2 = buf(it, bufs[1]);
-            if b2.multibyte() {
-                c2 = b2.text.fetch_multibyte_char(i2_byte);
-                i2_byte += b2.text.next_char_len(i2_byte);
+                let b = get_buffer(it, buffer)?;
+                if b.is_nil() {
+                    return Err(nsberror(it, buffer));
+                }
+                if !it.heap.is_live_buffer(b) {
+                    return Err(it.error("Selecting deleted buffer"));
+                }
+                b
+            };
+            let (bbegv, bzv) = (buf(it, bp).begv as i64, buf(it, bp).zv as i64);
+            let mut begp = if start.is_nil() {
+                bbegv
             } else {
-                c2 = character::make_char_multibyte(u32::from(b2.text.fetch_byte(i2)));
-            }
-            i2 += 1;
-        }
-        if case_fold {
-            // Stopgap for char_table_translate through the case canon
-            // table: ASCII only.
-            if c1 < 128 {
-                c1 = (c1 as u8).to_ascii_lowercase() as u32;
-            }
-            if c2 < 128 {
-                c2 = (c2 as u8).to_ascii_lowercase() as u32;
-            }
-        }
-        if c1 != c2 {
-            return Ok(LispObject::from_fixnum(if c1 < c2 {
-                -1 - chars
+                fix_position(it, start)?
+            };
+            let mut endp = if end.is_nil() {
+                bzv
             } else {
-                chars + 1
-            }));
+                fix_position(it, end)?
+            };
+            if begp > endp {
+                std::mem::swap(&mut begp, &mut endp);
+            }
+            if !(bbegv <= begp && begp <= endp && endp <= bzv) {
+                return Err(it.args_out_of_range(start, end));
+            }
+            bufs[k] = bp;
+            ranges[k] = (begp as usize, endp as usize);
         }
-        chars += 1;
-    }
-    // The strings match as far as they go. If one is shorter, that one
-    // is less.
-    if chars < (endp1 - ranges[0].0) as i64 {
-        Ok(LispObject::from_fixnum(chars + 1))
-    } else if chars < (endp2 - ranges[1].0) as i64 {
-        Ok(LispObject::from_fixnum(-chars - 1))
-    } else {
-        Ok(fix(0))
+        let (mut i1, endp1) = ranges[0];
+        let (mut i2, endp2) = ranges[1];
+        let mut i1_byte = buf(it, bufs[0]).charpos_to_bytepos(i1);
+        let mut i2_byte = buf(it, bufs[1]).charpos_to_bytepos(i2);
+        let mut chars: i64 = 0;
+        while i1 < endp1 && i2 < endp2 {
+            let mut c1;
+            let mut c2;
+            {
+                let b1 = buf(it, bufs[0]);
+                if b1.multibyte() {
+                    c1 = b1.text.fetch_multibyte_char(i1_byte);
+                    i1_byte += b1.text.next_char_len(i1_byte);
+                } else {
+                    c1 = character::make_char_multibyte(u32::from(b1.text.fetch_byte(i1)));
+                }
+                i1 += 1;
+            }
+            {
+                let b2 = buf(it, bufs[1]);
+                if b2.multibyte() {
+                    c2 = b2.text.fetch_multibyte_char(i2_byte);
+                    i2_byte += b2.text.next_char_len(i2_byte);
+                } else {
+                    c2 = character::make_char_multibyte(u32::from(b2.text.fetch_byte(i2)));
+                }
+                i2 += 1;
+            }
+            if case_fold {
+                // Stopgap for char_table_translate through the case canon
+                // table: ASCII only.
+                if c1 < 128 {
+                    c1 = (c1 as u8).to_ascii_lowercase() as u32;
+                }
+                if c2 < 128 {
+                    c2 = (c2 as u8).to_ascii_lowercase() as u32;
+                }
+            }
+            if c1 != c2 {
+                return Ok(LispObject::from_fixnum(if c1 < c2 {
+                    -1 - chars
+                } else {
+                    chars + 1
+                }));
+            }
+            chars += 1;
+        }
+        // The strings match as far as they go. If one is shorter, that one
+        // is less.
+        if chars < (endp1 - ranges[0].0) as i64 {
+            Ok(LispObject::from_fixnum(chars + 1))
+        } else if chars < (endp2 - ranges[1].0) as i64 {
+            Ok(LispObject::from_fixnum(-chars - 1))
+        } else {
+            Ok(fix(0))
+        }
     }
 }
 
@@ -632,14 +720,23 @@ fn subst_char_in_region_unwind_1(it: &mut Interp, arg: LispObject) {
     cur_mut(it).set_bvar(BufferSlot::Filename, arg);
 }
 
-/// C: `Fsubst_char_in_region` — the specpdl entries it records are
-/// unwound on every exit (C: the error longjmp unbinds them).
-fn f_subst_char_in_region(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    it.with_unwind(|it| subst_char_in_region_body(it, a))
+eval::defsubr! {
+    /// C: `Fsubst_char_in_region` — the specpdl entries it records are
+    /// unwound on every exit (C: the error longjmp unbinds them).
+    S_SUBST_CHAR_IN_REGION = "subst-char-in-region", min 4;
+    fn f_subst_char_in_region(it, start, end, fromchar, tochar, noundo) -> eval::EvalResult {
+        it.with_unwind(|it| subst_char_in_region_body(it, start, end, fromchar, tochar, noundo))
+    }
 }
 
-fn subst_char_in_region_body(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (mut start, mut end, fromchar, tochar, noundo) = (a[0], a[1], a[2], a[3], a[4]);
+fn subst_char_in_region_body(
+    it: &mut Interp,
+    mut start: LispObject,
+    mut end: LispObject,
+    fromchar: LispObject,
+    tochar: LispObject,
+    noundo: LispObject,
+) -> eval::EvalResult {
     // Keep track of the first change in the buffer: if 0 we haven't found
     // it yet; if < 0 we've found it and we've run the before-change-
     // function; if > 0 we've actually performed it and the value is its
@@ -807,18 +904,24 @@ fn subst_char_in_region_body(it: &mut Interp, a: &[LispObject]) -> eval::EvalRes
 // Deletion commands.
 // ----------------------------------------------------------------------
 
-fn f_delete_region(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (s, e) = validate_region(it, a[0], a[1])?;
-    del_range(it, s, e)?;
-    Ok(Qnil)
+eval::defsubr! {
+    S_DELETE_REGION = "delete-region", min 2;
+    fn f_delete_region(it, start, end) -> eval::EvalResult {
+        let (s, e) = validate_region(it, start, end)?;
+        del_range(it, s, e)?;
+        Ok(Qnil)
+    }
 }
 
-fn f_delete_and_extract_region(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (s, e) = validate_region(it, a[0], a[1])?;
-    if s == e {
-        return Ok(it.heap.make_unibyte_string(b""));
+eval::defsubr! {
+    S_DELETE_AND_EXTRACT_REGION = "delete-and-extract-region", min 2;
+    fn f_delete_and_extract_region(it, start, end) -> eval::EvalResult {
+        let (s, e) = validate_region(it, start, end)?;
+        if s == e {
+            return Ok(it.heap.make_unibyte_string(b""));
+        }
+        del_range_1(it, s as i64, e as i64, true, true)
     }
-    del_range_1(it, s as i64, e as i64, true, true)
 }
 
 // ----------------------------------------------------------------------
@@ -997,9 +1100,12 @@ pub fn widen(it: &mut Interp) -> R {
     Ok(())
 }
 
-fn f_widen(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    widen(it)?;
-    Ok(Qnil)
+eval::defsubr! {
+    S_WIDEN = "widen", min 0;
+    fn f_widen(it) -> eval::EvalResult {
+        widen(it)?;
+        Ok(Qnil)
+    }
 }
 
 /// C: `Fnarrow_to_region`.
@@ -1045,39 +1151,46 @@ pub fn narrow_to_region(it: &mut Interp, start: LispObject, end: LispObject) -> 
     Ok(())
 }
 
-fn f_narrow_to_region(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    narrow_to_region(it, a[0], a[1])?;
-    Ok(Qnil)
+eval::defsubr! {
+    S_NARROW_TO_REGION = "narrow-to-region", min 2;
+    fn f_narrow_to_region(it, start, end) -> eval::EvalResult {
+        narrow_to_region(it, start, end)?;
+        Ok(Qnil)
+    }
 }
 
-/// C: `Finternal__labeled_narrow_to_region`.
-fn f_internal_labeled_narrow_to_region(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (start, end, label) = (a[0], a[1], a[2]);
-    let buf = it.current_buffer;
-    let outer = it.global(g().outermost_restriction);
-    let pmin = f_point_min_marker(it, &[])?;
-    let pmax = f_point_max_marker(it, &[])?;
-    let outermost_restriction = it.heap.list(&[outer, pmin, pmax]);
-    narrow_to_region(it, start, end)?;
-    if labeled_restrictions_peek_label(it, buf).is_nil() {
-        labeled_restrictions_push(it, buf, outermost_restriction)?;
+eval::defsubr! {
+    /// C: `Finternal__labeled_narrow_to_region`.
+    S_INTERNAL_LABELED_NARROW_TO_REGION = "internal--labeled-narrow-to-region", min 3;
+    fn f_internal_labeled_narrow_to_region(it, start, end, label) -> eval::EvalResult {
+        let buf = it.current_buffer;
+        let outer = it.global(g().outermost_restriction);
+        let pmin = f_point_min_marker(it, &[])?;
+        let pmax = f_point_max_marker(it, &[])?;
+        let outermost_restriction = it.heap.list(&[outer, pmin, pmax]);
+        narrow_to_region(it, start, end)?;
+        if labeled_restrictions_peek_label(it, buf).is_nil() {
+            labeled_restrictions_push(it, buf, outermost_restriction)?;
+        }
+        let pmin = f_point_min_marker(it, &[])?;
+        let pmax = f_point_max_marker(it, &[])?;
+        let r = it.heap.list(&[label, pmin, pmax]);
+        labeled_restrictions_push(it, buf, r)?;
+        Ok(Qnil)
     }
-    let pmin = f_point_min_marker(it, &[])?;
-    let pmax = f_point_max_marker(it, &[])?;
-    let r = it.heap.list(&[label, pmin, pmax]);
-    labeled_restrictions_push(it, buf, r)?;
-    Ok(Qnil)
 }
 
-/// C: `Finternal__labeled_widen`.
-fn f_internal_labeled_widen(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let label = a[0];
-    let buf = it.current_buffer;
-    if labeled_restrictions_peek_label(it, buf) == label {
-        labeled_restrictions_pop(it, buf)?;
+eval::defsubr! {
+    /// C: `Finternal__labeled_widen`.
+    S_INTERNAL_LABELED_WIDEN = "internal--labeled-widen", min 1;
+    fn f_internal_labeled_widen(it, label) -> eval::EvalResult {
+        let buf = it.current_buffer;
+        if labeled_restrictions_peek_label(it, buf) == label {
+            labeled_restrictions_pop(it, buf)?;
+        }
+        widen(it)?;
+        Ok(Qnil)
     }
-    widen(it)?;
-    Ok(Qnil)
 }
 
 /// C: `save_restriction_save_1`.
@@ -1173,13 +1286,16 @@ fn save_restriction_restore(it: &mut Interp, data: LispObject) {
     save_restriction_restore_1(it, r);
 }
 
-/// C: `Fsave_restriction` (UNEVALLED).
-fn f_save_restriction(it: &mut Interp, body: LispObject) -> eval::EvalResult {
-    it.with_unwind(|it| {
-        let data = save_restriction_save(it)?;
-        it.record_unwind_protect(save_restriction_restore, data);
-        it.progn(body)
-    })
+eval::defspecial! {
+    /// C: `Fsave_restriction` (UNEVALLED).
+    S_SAVE_RESTRICTION = "save-restriction", min 0;
+    fn f_save_restriction(it, body) -> eval::EvalResult {
+        it.with_unwind(|it| {
+            let data = save_restriction_save(it)?;
+            it.record_unwind_protect(save_restriction_restore, data);
+            it.progn(body)
+        })
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -1210,20 +1326,26 @@ pub fn record_unwind_protect_excursion(it: &mut Interp) -> R {
     Ok(())
 }
 
-/// C: `Fsave_excursion` (UNEVALLED).
-fn f_save_excursion(it: &mut Interp, body: LispObject) -> eval::EvalResult {
-    it.with_unwind(|it| {
-        record_unwind_protect_excursion(it)?;
-        it.progn(body)
-    })
+eval::defspecial! {
+    /// C: `Fsave_excursion` (UNEVALLED).
+    S_SAVE_EXCURSION = "save-excursion", min 0;
+    fn f_save_excursion(it, body) -> eval::EvalResult {
+        it.with_unwind(|it| {
+            record_unwind_protect_excursion(it)?;
+            it.progn(body)
+        })
+    }
 }
 
-/// C: `Fsave_current_buffer` (UNEVALLED).
-fn f_save_current_buffer(it: &mut Interp, body: LispObject) -> eval::EvalResult {
-    it.with_unwind(|it| {
-        record_unwind_current_buffer(it);
-        it.progn(body)
-    })
+eval::defspecial! {
+    /// C: `Fsave_current_buffer` (UNEVALLED).
+    S_SAVE_CURRENT_BUFFER = "save-current-buffer", min 0;
+    fn f_save_current_buffer(it, body) -> eval::EvalResult {
+        it.with_unwind(|it| {
+            record_unwind_current_buffer(it);
+            it.progn(body)
+        })
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -1271,45 +1393,60 @@ fn eol(it: &mut Interp, n: LispObject) -> Result<usize, Unwind> {
     Ok(pos)
 }
 
-fn f_pos_bol(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (pos, _) = bol(it, a[0])?;
-    Ok(fix(pos))
-}
-
-fn f_pos_eol(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    Ok(fix(eol(it, a[0])?))
-}
-
-/// C: `Fconstrain_to_field`. Without `field` text properties (later) the
-/// property tests are all nil, so NEW-POS is returned unchanged, exactly
-/// as C does when no field is involved.
-fn f_constrain_to_field(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (mut new_pos, old_pos) = (a[0], a[1]);
-    let mut orig_point = 0usize;
-    if new_pos.is_nil() {
-        // Use the current point, and afterwards, set it.
-        orig_point = cur(it).pt;
-        new_pos = fix(orig_point);
+eval::defsubr! {
+    S_POS_BOL = "pos-bol", min 0;
+    fn f_pos_bol(it, n) -> eval::EvalResult {
+        let (pos, _) = bol(it, n)?;
+        Ok(fix(pos))
     }
-    let new_pos = fix(fix_position(it, new_pos)? as usize);
-    let _old_pos = fix_position(it, old_pos)?;
-    // C: the field tests via Fget_char_property — none without text
-    // properties; the constraint branch therefore never runs.
-    let _ = orig_point;
-    Ok(new_pos)
 }
 
-fn f_line_beginning_position(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let (charpos, count) = bol(it, a[0])?;
-    let pt = fix(cur(it).pt);
-    // Return END constrained to the current input field.
-    f_constrain_to_field(it, &[fix(charpos), pt, bool_to_lisp(count != 0), Qt, Qnil])
+eval::defsubr! {
+    S_POS_EOL = "pos-eol", min 0;
+    fn f_pos_eol(it, n) -> eval::EvalResult {
+        Ok(fix(eol(it, n)?))
+    }
 }
 
-fn f_line_end_position(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
-    let e = eol(it, a[0])?;
-    let pt = fix(cur(it).pt);
-    f_constrain_to_field(it, &[fix(e), pt, Qnil, Qt, Qnil])
+eval::defsubr! {
+    /// C: `Fconstrain_to_field`. Without `field` text properties (later) the
+    /// property tests are all nil, so NEW-POS is returned unchanged, exactly
+    /// as C does when no field is involved.
+    S_CONSTRAIN_TO_FIELD = "constrain-to-field", min 2;
+    fn f_constrain_to_field(it, new_pos, old_pos, _escape_from_edge, _only_in_line, _inhibit_capture_property) -> eval::EvalResult {
+        let mut new_pos = new_pos;
+        let mut orig_point = 0usize;
+        if new_pos.is_nil() {
+            // Use the current point, and afterwards, set it.
+            orig_point = cur(it).pt;
+            new_pos = fix(orig_point);
+        }
+        let new_pos = fix(fix_position(it, new_pos)? as usize);
+        let _old_pos = fix_position(it, old_pos)?;
+        // C: the field tests via Fget_char_property — none without text
+        // properties; the constraint branch therefore never runs.
+        let _ = orig_point;
+        Ok(new_pos)
+    }
+}
+
+eval::defsubr! {
+    S_LINE_BEGINNING_POSITION = "line-beginning-position", min 0;
+    fn f_line_beginning_position(it, n) -> eval::EvalResult {
+        let (charpos, count) = bol(it, n)?;
+        let pt = fix(cur(it).pt);
+        // Return END constrained to the current input field.
+        f_constrain_to_field(it, &[fix(charpos), pt, bool_to_lisp(count != 0), Qt, Qnil])
+    }
+}
+
+eval::defsubr! {
+    S_LINE_END_POSITION = "line-end-position", min 0;
+    fn f_line_end_position(it, n) -> eval::EvalResult {
+        let e = eol(it, n)?;
+        let pt = fix(cur(it).pt);
+        f_constrain_to_field(it, &[fix(e), pt, Qnil, Qt, Qnil])
+    }
 }
 
 /// Exposed for other crates needing a plain newline scan.
@@ -1323,74 +1460,51 @@ pub fn syms_of_editfns(it: &mut Interp) {
     it.defvar_lisp(Qbuffer_access_fontify_functions, Qnil);
     it.defvar_lisp(Qbuffer_access_fontified_property, Qnil);
 
-    it.defsubr("point", 0, 0, f_point);
-    it.defsubr("goto-char", 1, 1, f_goto_char);
-    it.defsubr("point-min", 0, 0, f_point_min);
-    it.defsubr("point-max", 0, 0, f_point_max);
-    it.defsubr("buffer-size", 0, 1, f_buffer_size);
-    it.defsubr("region-beginning", 0, 0, f_region_beginning);
-    it.defsubr("region-end", 0, 0, f_region_end);
-    it.defsubr("gap-position", 0, 0, f_gap_position);
-    it.defsubr("gap-size", 0, 0, f_gap_size);
-    it.defsubr("position-bytes", 1, 1, f_position_bytes);
-    it.defsubr("byte-to-position", 1, 1, f_byte_to_position);
-    it.defsubr("following-char", 0, 0, f_following_char);
-    it.defsubr("preceding-char", 0, 0, f_preceding_char);
-    it.defsubr("bobp", 0, 0, f_bobp);
-    it.defsubr("eobp", 0, 0, f_eobp);
-    it.defsubr("bolp", 0, 0, f_bolp);
-    it.defsubr("eolp", 0, 0, f_eolp);
-    it.defsubr("char-after", 0, 1, f_char_after);
-    it.defsubr("char-before", 0, 1, f_char_before);
-    it.defsubr("insert", 0, MANY, f_insert);
-    it.defsubr("insert-and-inherit", 0, MANY, f_insert_and_inherit);
-    it.defsubr("insert-before-markers", 0, MANY, f_insert_before_markers);
-    it.defsubr(
-        "insert-before-markers-and-inherit",
-        0,
-        MANY,
-        f_insert_before_markers_and_inherit,
-    );
-    it.defsubr("insert-char", 1, 3, f_insert_char);
-    it.defsubr("insert-byte", 2, 3, f_insert_byte);
-    it.defsubr("buffer-substring", 2, 2, f_buffer_substring);
-    it.defsubr(
-        "buffer-substring-no-properties",
-        2,
-        2,
-        f_buffer_substring_no_properties,
-    );
-    it.defsubr("buffer-string", 0, 0, f_buffer_string);
-    it.defsubr("insert-buffer-substring", 1, 3, f_insert_buffer_substring);
-    it.defsubr(
-        "compare-buffer-substrings",
-        6,
-        6,
-        f_compare_buffer_substrings,
-    );
-    it.defsubr("subst-char-in-region", 4, 5, f_subst_char_in_region);
-    it.defsubr("delete-region", 2, 2, f_delete_region);
-    it.defsubr(
-        "delete-and-extract-region",
-        2,
-        2,
-        f_delete_and_extract_region,
-    );
-    it.defsubr("widen", 0, 0, f_widen);
-    it.defsubr("narrow-to-region", 2, 2, f_narrow_to_region);
-    it.defsubr(
-        "internal--labeled-narrow-to-region",
-        3,
-        3,
-        f_internal_labeled_narrow_to_region,
-    );
-    it.defsubr("internal--labeled-widen", 1, 1, f_internal_labeled_widen);
-    it.defspecial("save-restriction", 0, f_save_restriction);
-    it.defspecial("save-excursion", 0, f_save_excursion);
-    it.defspecial("save-current-buffer", 0, f_save_current_buffer);
-    it.defsubr("pos-bol", 0, 1, f_pos_bol);
-    it.defsubr("line-beginning-position", 0, 1, f_line_beginning_position);
-    it.defsubr("pos-eol", 0, 1, f_pos_eol);
-    it.defsubr("line-end-position", 0, 1, f_line_end_position);
-    it.defsubr("constrain-to-field", 2, 5, f_constrain_to_field);
+    it.register_subrs(&[
+        S_POINT,
+        S_GOTO_CHAR,
+        S_POINT_MIN,
+        S_POINT_MAX,
+        S_BUFFER_SIZE,
+        S_REGION_BEGINNING,
+        S_REGION_END,
+        S_GAP_POSITION,
+        S_GAP_SIZE,
+        S_POSITION_BYTES,
+        S_BYTE_TO_POSITION,
+        S_FOLLOWING_CHAR,
+        S_PRECEDING_CHAR,
+        S_BOBP,
+        S_EOBP,
+        S_BOLP,
+        S_EOLP,
+        S_CHAR_AFTER,
+        S_CHAR_BEFORE,
+        S_INSERT,
+        S_INSERT_AND_INHERIT,
+        S_INSERT_BEFORE_MARKERS,
+        S_INSERT_BEFORE_MARKERS_AND_INHERIT,
+        S_INSERT_CHAR,
+        S_INSERT_BYTE,
+        S_BUFFER_SUBSTRING,
+        S_BUFFER_SUBSTRING_NO_PROPERTIES,
+        S_BUFFER_STRING,
+        S_INSERT_BUFFER_SUBSTRING,
+        S_COMPARE_BUFFER_SUBSTRINGS,
+        S_SUBST_CHAR_IN_REGION,
+        S_DELETE_REGION,
+        S_DELETE_AND_EXTRACT_REGION,
+        S_WIDEN,
+        S_NARROW_TO_REGION,
+        S_INTERNAL_LABELED_NARROW_TO_REGION,
+        S_INTERNAL_LABELED_WIDEN,
+        S_SAVE_RESTRICTION,
+        S_SAVE_EXCURSION,
+        S_SAVE_CURRENT_BUFFER,
+        S_POS_BOL,
+        S_LINE_BEGINNING_POSITION,
+        S_POS_EOL,
+        S_LINE_END_POSITION,
+        S_CONSTRAIN_TO_FIELD,
+    ]);
 }

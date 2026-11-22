@@ -460,101 +460,106 @@ fn bool_to_lisp(b: bool) -> LispObject {
     if b { Qt } else { Qnil }
 }
 
-/// C: `Fstring_distance` — Levenshtein distance.
-fn f_string_distance(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (string1, string2, bytecompare) = (a[0], a[1], a[2]);
-    it.check_string(string1)?;
-    it.check_string(string2)?;
-    let use_byte_compare = !bytecompare.is_nil()
-        || (!it.heap.string(string1).is_multibyte() && !it.heap.string(string2).is_multibyte());
-    let (s1, s2): (Vec<u32>, Vec<u32>) = if use_byte_compare {
-        (
-            it.heap
-                .string(string1)
-                .bytes()
-                .iter()
-                .map(|&b| u32::from(b))
-                .collect(),
-            it.heap
-                .string(string2)
-                .bytes()
-                .iter()
-                .map(|&b| u32::from(b))
-                .collect(),
-        )
-    } else {
-        (
-            string_chars(&it.heap, string1),
-            string_chars(&it.heap, string2),
-        )
-    };
-    let (len1, len2) = (s1.len(), s2.len());
-    let mut column: Vec<usize> = (0..=len1).collect();
-    for x in 1..=len2 {
-        column[0] = x;
-        let mut lastdiag = x - 1;
-        for y in 1..=len1 {
-            let olddiag = column[y];
-            let cost = usize::from(s1[y - 1] != s2[x - 1]);
-            column[y] = (column[y] + 1).min(column[y - 1] + 1).min(lastdiag + cost);
-            lastdiag = olddiag;
+crate::defsubr! {
+    /// C: `Fstring_distance` — Levenshtein distance.
+    S_STRING_DISTANCE = "string-distance", min 2;
+    fn f_string_distance(it, string1, string2, bytecompare) -> EvalResult {
+        it.check_string(string1)?;
+        it.check_string(string2)?;
+        let use_byte_compare = !bytecompare.is_nil()
+            || (!it.heap.string(string1).is_multibyte() && !it.heap.string(string2).is_multibyte());
+        let (s1, s2): (Vec<u32>, Vec<u32>) = if use_byte_compare {
+            (
+                it.heap
+                    .string(string1)
+                    .bytes()
+                    .iter()
+                    .map(|&b| u32::from(b))
+                    .collect(),
+                it.heap
+                    .string(string2)
+                    .bytes()
+                    .iter()
+                    .map(|&b| u32::from(b))
+                    .collect(),
+            )
+        } else {
+            (
+                string_chars(&it.heap, string1),
+                string_chars(&it.heap, string2),
+            )
+        };
+        let (len1, len2) = (s1.len(), s2.len());
+        let mut column: Vec<usize> = (0..=len1).collect();
+        for x in 1..=len2 {
+            column[0] = x;
+            let mut lastdiag = x - 1;
+            for y in 1..=len1 {
+                let olddiag = column[y];
+                let cost = usize::from(s1[y - 1] != s2[x - 1]);
+                column[y] = (column[y] + 1).min(column[y - 1] + 1).min(lastdiag + cost);
+                lastdiag = olddiag;
+            }
         }
+        Ok(LispObject::from_fixnum(column[len1] as i64))
     }
-    Ok(LispObject::from_fixnum(column[len1] as i64))
 }
 
-/// C: `Fcompare_strings`.
-fn f_compare_strings(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (str1, start1, end1, str2, start2, end2, ignore_case) =
-        (a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
-    it.check_string(str1)?;
-    it.check_string(str2)?;
-    let n1 = it.heap.string(str1).nchars();
-    let n2 = it.heap.string(str2).nchars();
-    // For backward compatibility, silently bring too-large positive end
-    // values into range.
-    let end1 = match end1.as_fixnum() {
-        Some(e) if (n1 as i64) < e => LispObject::from_fixnum(n1 as i64),
-        _ => end1,
-    };
-    let end2 = match end2.as_fixnum() {
-        Some(e) if (n2 as i64) < e => LispObject::from_fixnum(n2 as i64),
-        _ => end2,
-    };
-    let (from1, to1) = it.validate_subarray(str1, start1, end1, n1)?;
-    let (from2, to2) = it.validate_subarray(str2, start2, end2, n2)?;
-    let c1s = string_chars_as_multibyte(&it.heap, str1);
-    let c2s = string_chars_as_multibyte(&it.heap, str2);
-    let (mut i1, mut i2) = (from1, from2);
-    while i1 < to1 && i2 < to2 {
-        // When we find a mismatch, we must compare the characters, not
-        // just the bytes.
-        let mut c1 = c1s[i1];
-        let mut c2 = c2s[i2];
-        i1 += 1;
-        i2 += 1;
-        if c1 == c2 {
-            continue;
+crate::defsubr! {
+    /// C: `Fcompare_strings`.
+    S_COMPARE_STRINGS = "compare-strings", min 6;
+    fn f_compare_strings(it, arg0, arg1, arg2, arg3, arg4, arg5, arg6) -> EvalResult {
+        let (str1, start1, end1, str2, start2, end2, ignore_case) =
+            (arg0, arg1, arg2, arg3, arg4, arg5, arg6);
+        it.check_string(str1)?;
+        it.check_string(str2)?;
+        let n1 = it.heap.string(str1).nchars();
+        let n2 = it.heap.string(str2).nchars();
+        // For backward compatibility, silently bring too-large positive end
+        // values into range.
+        let end1 = match end1.as_fixnum() {
+            Some(e) if (n1 as i64) < e => LispObject::from_fixnum(n1 as i64),
+            _ => end1,
+        };
+        let end2 = match end2.as_fixnum() {
+            Some(e) if (n2 as i64) < e => LispObject::from_fixnum(n2 as i64),
+            _ => end2,
+        };
+        let (from1, to1) = it.validate_subarray(str1, start1, end1, n1)?;
+        let (from2, to2) = it.validate_subarray(str2, start2, end2, n2)?;
+        let c1s = string_chars_as_multibyte(&it.heap, str1);
+        let c2s = string_chars_as_multibyte(&it.heap, str2);
+        let (mut i1, mut i2) = (from1, from2);
+        while i1 < to1 && i2 < to2 {
+            // When we find a mismatch, we must compare the characters, not
+            // just the bytes.
+            let mut c1 = c1s[i1];
+            let mut c2 = c2s[i2];
+            i1 += 1;
+            i2 += 1;
+            if c1 == c2 {
+                continue;
+            }
+            if !ignore_case.is_nil() {
+                c1 = upcase_char(c1);
+                c2 = upcase_char(c2);
+            }
+            if c1 == c2 {
+                continue;
+            }
+            // Note that I1 has already been incremented past the character
+            // that we are comparing; hence we don't add or subtract 1 here.
+            let n = (i1 - from1) as i64;
+            return Ok(LispObject::from_fixnum(if c1 < c2 { -n } else { n }));
         }
-        if !ignore_case.is_nil() {
-            c1 = upcase_char(c1);
-            c2 = upcase_char(c2);
+        if i1 < to1 {
+            return Ok(LispObject::from_fixnum((i1 - from1) as i64 + 1));
         }
-        if c1 == c2 {
-            continue;
+        if i2 < to2 {
+            return Ok(LispObject::from_fixnum(-((i1 - from1) as i64) - 1));
         }
-        // Note that I1 has already been incremented past the character
-        // that we are comparing; hence we don't add or subtract 1 here.
-        let n = (i1 - from1) as i64;
-        return Ok(LispObject::from_fixnum(if c1 < c2 { -n } else { n }));
+        Ok(Qt)
     }
-    if i1 < to1 {
-        return Ok(LispObject::from_fixnum((i1 - from1) as i64 + 1));
-    }
-    if i2 < to2 {
-        return Ok(LispObject::from_fixnum(-((i1 - from1) as i64) - 1));
-    }
-    Ok(Qt)
 }
 
 /// Symbols stand for their names. C: the `SYMBOLP → SYMBOL_NAME` prologue.
@@ -568,175 +573,211 @@ fn string_or_symbol_name(it: &mut Interp, x: LispObject) -> Result<LispObject, U
     Ok(s)
 }
 
-/// C: `Fstring_version_lessp`.
-fn f_string_version_lessp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let s1 = string_or_symbol_name(it, a[0])?;
-    let s2 = string_or_symbol_name(it, a[1])?;
-    let cmp = filenvercmp(it.heap.string(s1).bytes(), it.heap.string(s2).bytes());
-    Ok(bool_to_lisp(cmp < 0))
-}
-
-/// C: `Fstring_collate_lessp` as built without `__STDC_ISO_10646__`
-/// (Darwin's libc does not define it, so this is the configuration of
-/// the reference Emacs on this platform): `string-lessp`, with LOCALE and
-/// IGNORE-CASE ignored. On glibc Emacs would call `str_collate`
-/// (`wcscoll`) instead; that variant is not ported.
-fn f_string_collate_lessp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.string_lessp(a[0], a[1])
-}
-
-/// C: `Fstring_collate_equalp` in the same configuration: `string-equal`.
-fn f_string_collate_equalp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.string_equal(a[0], a[1])
-}
-
-/// C: `Fstring_make_multibyte`.
-fn f_string_make_multibyte(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let string = a[0];
-    it.check_string(string)?;
-    let s = it.heap.string(string);
-    if s.is_multibyte() {
-        return Ok(string);
+crate::defsubr! {
+    /// C: `Fstring_version_lessp`.
+    S_STRING_VERSION_LESSP = "string-version-lessp", min 2;
+    fn f_string_version_lessp(it, string1, string2) -> EvalResult {
+        let s1 = string_or_symbol_name(it, string1)?;
+        let s2 = string_or_symbol_name(it, string2)?;
+        let cmp = filenvercmp(it.heap.string(s1).bytes(), it.heap.string(s2).bytes());
+        Ok(bool_to_lisp(cmp < 0))
     }
-    let bytes = s.bytes().to_vec();
-    let nchars = bytes.len();
-    if count_size_as_multibyte(&bytes) == nchars {
-        return Ok(string);
+}
+
+crate::defsubr! {
+    /// C: `Fstring_collate_lessp` as built without `__STDC_ISO_10646__`
+    /// (Darwin's libc does not define it, so this is the configuration of
+    /// the reference Emacs on this platform): `string-lessp`, with LOCALE and
+    /// IGNORE-CASE ignored. On glibc Emacs would call `str_collate`
+    /// (`wcscoll`) instead; that variant is not ported.
+    S_STRING_COLLATE_LESSP = "string-collate-lessp", min 2;
+    fn f_string_collate_lessp(it, s1, s2, _locale, _ignore_case) -> EvalResult {
+        it.string_lessp(s1, s2)
     }
-    let out = str_to_multibyte(&bytes);
-    Ok(it.heap.make_multibyte_string(out, nchars))
 }
 
-/// C: `Fstring_make_unibyte`.
-fn f_string_make_unibyte(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_string(a[0])?;
-    Ok(it.string_make_unibyte(a[0]))
-}
-
-/// C: `Fstring_as_unibyte`.
-fn f_string_as_unibyte(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let string = a[0];
-    it.check_string(string)?;
-    if it.heap.string(string).is_multibyte() {
-        let bytes = str_as_unibyte(it.heap.string(string).bytes());
-        return Ok(it.heap.make_unibyte_string(&bytes));
+crate::defsubr! {
+    /// C: `Fstring_collate_equalp` in the same configuration: `string-equal`.
+    S_STRING_COLLATE_EQUALP = "string-collate-equalp", min 2;
+    fn f_string_collate_equalp(it, s1, s2, _locale, _ignore_case) -> EvalResult {
+        it.string_equal(s1, s2)
     }
-    Ok(string)
 }
 
-/// C: `Fstring_as_multibyte`.
-fn f_string_as_multibyte(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let string = a[0];
-    it.check_string(string)?;
-    if !it.heap.string(string).is_multibyte() {
-        let bytes = it.heap.string(string).bytes().to_vec();
-        let (nchars, nbytes) = parse_str_as_multibyte(&bytes);
-        let (out, chars) = if nbytes != bytes.len() {
-            str_as_multibyte(&bytes)
-        } else {
-            (bytes, nchars)
-        };
-        debug_assert_eq!(chars, nchars);
-        return Ok(it.heap.make_multibyte_string(out, nchars));
-    }
-    Ok(string)
-}
-
-/// C: `Fstring_to_multibyte`.
-fn f_string_to_multibyte(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_string(a[0])?;
-    Ok(it.string_to_multibyte(a[0]))
-}
-
-/// C: `Fstring_to_unibyte`.
-fn f_string_to_unibyte(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let string = a[0];
-    it.check_string(string)?;
-    if !it.heap.string(string).is_multibyte() {
-        return Ok(string);
-    }
-    let src = it.heap.string(string).bytes().to_vec();
-    let mut out = Vec::with_capacity(it.heap.string(string).nchars());
-    let mut i = 0;
-    let mut idx = 0usize;
-    while i < src.len() {
-        let b = src[i];
-        if b <= 0x7f {
-            out.push(b);
-            i += 1;
-        } else if char_byte8_head_p(b) {
-            out.push(0x80 | ((b & 1) << 6) | (src[i + 1] & 0x3f));
-            i += 2;
-        } else {
-            let msg = format!("Cannot convert character at index {idx} to unibyte");
-            return Err(it.error(&msg));
+crate::defsubr! {
+    /// C: `Fstring_make_multibyte`.
+    S_STRING_MAKE_MULTIBYTE = "string-make-multibyte", min 1;
+    fn f_string_make_multibyte(it, string) -> EvalResult {
+        it.check_string(string)?;
+        let s = it.heap.string(string);
+        if s.is_multibyte() {
+            return Ok(string);
         }
-        idx += 1;
-    }
-    Ok(it.heap.make_unibyte_string(&out))
-}
-
-/// C: `Fclear_string` — zero the contents; the string becomes unibyte
-/// with one character per byte. For an empty multibyte string C's
-/// `STRING_SET_UNIBYTE` substitutes the shared empty unibyte string for
-/// its local variable instead of touching the object, so the object
-/// stays multibyte — reproduced.
-fn f_clear_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let string = a[0];
-    it.check_string(string)?;
-    let len = it.heap.string(string).nbytes();
-    if len != 0 {
-        it.heap
-            .string_set_contents(string, vec![0u8; len], len, false);
-    }
-    Ok(Qnil)
-}
-
-/// C: `Fvaluelt`.
-fn f_valuelt(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let maxdepth = 200; // FIXME (C): arbitrary value
-    Ok(bool_to_lisp(it.value_cmp(a[0], a[1], maxdepth)? < 0))
-}
-
-/// C: `Fwidget_put`.
-fn f_widget_put(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (widget, property, value) = (a[0], a[1], a[2]);
-    it.check_cons(widget)?;
-    let plist = it.heap.cdr(widget);
-    let new = it.plist_put(plist, property, value)?;
-    it.heap.set_cdr(widget, new);
-    Ok(value)
-}
-
-/// C: `Fwidget_get`.
-fn f_widget_get(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (mut widget, property) = (a[0], a[1]);
-    loop {
-        if widget.is_nil() {
-            return Ok(Qnil);
+        let bytes = s.bytes().to_vec();
+        let nchars = bytes.len();
+        if count_size_as_multibyte(&bytes) == nchars {
+            return Ok(string);
         }
+        let out = str_to_multibyte(&bytes);
+        Ok(it.heap.make_multibyte_string(out, nchars))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fstring_make_unibyte`.
+    S_STRING_MAKE_UNIBYTE = "string-make-unibyte", min 1;
+    fn f_string_make_unibyte(it, string) -> EvalResult {
+        it.check_string(string)?;
+        Ok(it.string_make_unibyte(string))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fstring_as_unibyte`.
+    S_STRING_AS_UNIBYTE = "string-as-unibyte", min 1;
+    fn f_string_as_unibyte(it, string) -> EvalResult {
+        it.check_string(string)?;
+        if it.heap.string(string).is_multibyte() {
+            let bytes = str_as_unibyte(it.heap.string(string).bytes());
+            return Ok(it.heap.make_unibyte_string(&bytes));
+        }
+        Ok(string)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fstring_as_multibyte`.
+    S_STRING_AS_MULTIBYTE = "string-as-multibyte", min 1;
+    fn f_string_as_multibyte(it, string) -> EvalResult {
+        it.check_string(string)?;
+        if !it.heap.string(string).is_multibyte() {
+            let bytes = it.heap.string(string).bytes().to_vec();
+            let (nchars, nbytes) = parse_str_as_multibyte(&bytes);
+            let (out, chars) = if nbytes != bytes.len() {
+                str_as_multibyte(&bytes)
+            } else {
+                (bytes, nchars)
+            };
+            debug_assert_eq!(chars, nchars);
+            return Ok(it.heap.make_multibyte_string(out, nchars));
+        }
+        Ok(string)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fstring_to_multibyte`.
+    S_STRING_TO_MULTIBYTE = "string-to-multibyte", min 1;
+    fn f_string_to_multibyte(it, string) -> EvalResult {
+        it.check_string(string)?;
+        Ok(it.string_to_multibyte(string))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fstring_to_unibyte`.
+    S_STRING_TO_UNIBYTE = "string-to-unibyte", min 1;
+    fn f_string_to_unibyte(it, string) -> EvalResult {
+        it.check_string(string)?;
+        if !it.heap.string(string).is_multibyte() {
+            return Ok(string);
+        }
+        let src = it.heap.string(string).bytes().to_vec();
+        let mut out = Vec::with_capacity(it.heap.string(string).nchars());
+        let mut i = 0;
+        let mut idx = 0usize;
+        while i < src.len() {
+            let b = src[i];
+            if b <= 0x7f {
+                out.push(b);
+                i += 1;
+            } else if char_byte8_head_p(b) {
+                out.push(0x80 | ((b & 1) << 6) | (src[i + 1] & 0x3f));
+                i += 2;
+            } else {
+                let msg = format!("Cannot convert character at index {idx} to unibyte");
+                return Err(it.error(&msg));
+            }
+            idx += 1;
+        }
+        Ok(it.heap.make_unibyte_string(&out))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fclear_string` — zero the contents; the string becomes unibyte
+    /// with one character per byte. For an empty multibyte string C's
+    /// `STRING_SET_UNIBYTE` substitutes the shared empty unibyte string for
+    /// its local variable instead of touching the object, so the object
+    /// stays multibyte — reproduced.
+    S_CLEAR_STRING = "clear-string", min 1;
+    fn f_clear_string(it, string) -> EvalResult {
+        it.check_string(string)?;
+        let len = it.heap.string(string).nbytes();
+        if len != 0 {
+            it.heap
+                .string_set_contents(string, vec![0u8; len], len, false);
+        }
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fvaluelt`.
+    S_VALUELT = "value<", min 2;
+    fn f_valuelt(it, arg0, b) -> EvalResult {
+        let maxdepth = 200; // FIXME (C): arbitrary value
+        Ok(bool_to_lisp(it.value_cmp(arg0, b, maxdepth)? < 0))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fwidget_put`.
+    S_WIDGET_PUT = "widget-put", min 3;
+    fn f_widget_put(it, widget, property, value) -> EvalResult {
         it.check_cons(widget)?;
         let plist = it.heap.cdr(widget);
-        let tmp = it.plist_member(plist, property)?;
-        if tmp.is_cons() {
-            let tmp = it.heap.cdr(tmp);
-            return it.fcar(tmp);
-        }
-        let tmp = it.heap.car(widget);
-        if tmp.is_nil() {
-            return Ok(Qnil);
-        }
-        widget = it.fget(tmp, Qwidget_type)?;
+        let new = it.plist_put(plist, property, value)?;
+        it.heap.set_cdr(widget, new);
+        Ok(value)
     }
 }
 
-/// C: `Fwidget_apply`.
-fn f_widget_apply(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (widget, property) = (a[0], a[1]);
-    let propval = f_widget_get(it, &[widget, property])?;
-    let mut args = vec![propval, widget];
-    args.extend_from_slice(&a[2..]);
-    it.funcall(&args)
+crate::defsubr! {
+    /// C: `Fwidget_get`.
+    S_WIDGET_GET = "widget-get", min 2;
+    fn f_widget_get(it, widget, property) -> EvalResult {
+        let mut widget = widget;
+        loop {
+            if widget.is_nil() {
+                return Ok(Qnil);
+            }
+            it.check_cons(widget)?;
+            let plist = it.heap.cdr(widget);
+            let tmp = it.plist_member(plist, property)?;
+            if tmp.is_cons() {
+                let tmp = it.heap.cdr(tmp);
+                return it.fcar(tmp);
+            }
+            let tmp = it.heap.car(widget);
+            if tmp.is_nil() {
+                return Ok(Qnil);
+            }
+            widget = it.fget(tmp, Qwidget_type)?;
+        }
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fwidget_apply`.
+    S_WIDGET_APPLY = "widget-apply", min 2;
+    fn f_widget_apply(it, &rest a) -> EvalResult {
+        let (widget, property) = (a[0], a[1]);
+        let propval = f_widget_get(it, &[widget, property])?;
+        let mut args = vec![propval, widget];
+        args.extend_from_slice(&a[2..]);
+        it.funcall(&args)
+    }
 }
 
 /// C: `base64_value_to_char`.
@@ -851,14 +892,20 @@ fn base64_encode_string_1(
     }
 }
 
-/// C: `Fbase64_encode_string`.
-fn f_base64_encode_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    base64_encode_string_1(it, a[0], a[1].is_nil(), true, false)
+crate::defsubr! {
+    /// C: `Fbase64_encode_string`.
+    S_BASE64_ENCODE_STRING = "base64-encode-string", min 1;
+    fn f_base64_encode_string(it, string, no_line_break) -> EvalResult {
+        base64_encode_string_1(it, string, no_line_break.is_nil(), true, false)
+    }
 }
 
-/// C: `Fbase64url_encode_string`.
-fn f_base64url_encode_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    base64_encode_string_1(it, a[0], false, a[1].is_nil(), true)
+crate::defsubr! {
+    /// C: `Fbase64url_encode_string`.
+    S_BASE64URL_ENCODE_STRING = "base64url-encode-string", min 1;
+    fn f_base64url_encode_string(it, string, no_pad) -> EvalResult {
+        base64_encode_string_1(it, string, false, no_pad.is_nil(), true)
+    }
 }
 
 /// C: `base64_decode_1` — `None` on invalid data (C returns -1). For a
@@ -981,38 +1028,49 @@ fn base64_decode_1(
     }
 }
 
-/// C: `Fbase64_decode_string`.
-fn f_base64_decode_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (string, base64url, ignore_invalid) = (a[0], a[1], a[2]);
-    it.check_string(string)?;
-    let decoded = base64_decode_1(
-        it.heap.string(string).bytes(),
-        !base64url.is_nil(),
-        false,
-        !ignore_invalid.is_nil(),
-    );
-    match decoded {
-        // The decoded result should be unibyte.
-        Some((bytes, _)) => Ok(it.heap.make_unibyte_string(&bytes)),
-        None => Err(it.error("Invalid base64 data")),
+crate::defsubr! {
+    /// C: `Fbase64_decode_string`.
+    S_BASE64_DECODE_STRING = "base64-decode-string", min 1;
+    fn f_base64_decode_string(it, string, base64url, ignore_invalid) -> EvalResult {
+        it.check_string(string)?;
+        let decoded = base64_decode_1(
+            it.heap.string(string).bytes(),
+            !base64url.is_nil(),
+            false,
+            !ignore_invalid.is_nil(),
+        );
+        match decoded {
+            // The decoded result should be unibyte.
+            Some((bytes, _)) => Ok(it.heap.make_unibyte_string(&bytes)),
+            None => Err(it.error("Invalid base64 data")),
+        }
     }
 }
 
-/// C: `Fsecure_hash_algorithms`.
-fn f_secure_hash_algorithms(it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(it
-        .heap
-        .list(&[Qmd5, Qsha1, Qsha224, Qsha256, Qsha384, Qsha512]))
+crate::defsubr! {
+    /// C: `Fsecure_hash_algorithms`.
+    S_SECURE_HASH_ALGORITHMS = "secure-hash-algorithms", min 0;
+    fn f_secure_hash_algorithms(it) -> EvalResult {
+        Ok(it
+            .heap
+            .list(&[Qmd5, Qsha1, Qsha224, Qsha256, Qsha384, Qsha512]))
+    }
 }
 
-/// C: `Fmd5`.
-fn f_md5(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.secure_hash(Qmd5, a[0], a[1], a[2], a[3], a[4], Qnil)
+crate::defsubr! {
+    /// C: `Fmd5`.
+    S_MD5 = "md5", min 1;
+    fn f_md5(it, object, start, end, coding_system, noerror) -> EvalResult {
+        it.secure_hash(Qmd5, object, start, end, coding_system, noerror, Qnil)
+    }
 }
 
-/// C: `Fsecure_hash`.
-fn f_secure_hash(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.secure_hash(a[0], a[1], a[2], a[3], Qnil, Qnil, a[4])
+crate::defsubr! {
+    /// C: `Fsecure_hash`.
+    S_SECURE_HASH = "secure-hash", min 2;
+    fn f_secure_hash(it, algorithm, object, start, end, binary) -> EvalResult {
+        it.secure_hash(algorithm, object, start, end, Qnil, Qnil, binary)
+    }
 }
 
 /// Byte offset of the first occurrence of NEEDLE in HAYSTACK (C: `memmem`).
@@ -1026,180 +1084,185 @@ fn memmem(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
-/// C: `Fstring_search`.
-fn f_string_search(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (needle, haystack, start_pos) = (a[0], a[1], a[2]);
-    it.check_string(needle)?;
-    it.check_string(haystack)?;
-    let hay_chars = it.heap.string(haystack).nchars();
-    let mut start = 0usize;
-    let mut start_byte = 0usize;
-    if !start_pos.is_nil() {
-        let s = it.check_fixnum(start_pos)?;
-        if s < 0 || s > hay_chars as i64 {
-            return Err(it.xsignal1(Qargs_out_of_range, start_pos));
-        }
-        start = s as usize;
-        start_byte = it.string_char_to_byte(haystack, start);
-    }
-    // If NEEDLE is longer than (the remaining length of) haystack, then
-    // we can't have a match, and return early.
-    if it.heap.string(needle).nchars() > hay_chars - start {
-        return Ok(Qnil);
-    }
-    let hay_mb = it.heap.string(haystack).is_multibyte();
-    let hay_ascii = it.heap.string(haystack).nchars() == it.heap.string(haystack).nbytes();
-    let needle_mb = it.heap.string(needle).is_multibyte();
-    let needle_ascii_len = it.heap.string(needle).nchars() == it.heap.string(needle).nbytes();
-    let haybytes = it.heap.string(haystack).bytes()[start_byte..].to_vec();
-    // We can do a direct byte-string search if both strings have the
-    // same multibyteness, or if the needle consists of ASCII characters
-    // only.
-    let res: Option<usize> = if hay_mb {
-        if needle_mb || hay_ascii || string_ascii_p(&it.heap, needle) {
-            if needle_mb && hay_ascii && !needle_ascii_len {
-                // Multibyte non-ASCII needle, multibyte ASCII haystack:
-                // impossible.
-                return Ok(Qnil);
+crate::defsubr! {
+    /// C: `Fstring_search`.
+    S_STRING_SEARCH = "string-search", min 2;
+    fn f_string_search(it, needle, haystack, start_pos) -> EvalResult {
+        it.check_string(needle)?;
+        it.check_string(haystack)?;
+        let hay_chars = it.heap.string(haystack).nchars();
+        let mut start = 0usize;
+        let mut start_byte = 0usize;
+        if !start_pos.is_nil() {
+            let s = it.check_fixnum(start_pos)?;
+            if s < 0 || s > hay_chars as i64 {
+                return Err(it.xsignal1(Qargs_out_of_range, start_pos));
             }
+            start = s as usize;
+            start_byte = it.string_char_to_byte(haystack, start);
+        }
+        // If NEEDLE is longer than (the remaining length of) haystack, then
+        // we can't have a match, and return early.
+        if it.heap.string(needle).nchars() > hay_chars - start {
+            return Ok(Qnil);
+        }
+        let hay_mb = it.heap.string(haystack).is_multibyte();
+        let hay_ascii = it.heap.string(haystack).nchars() == it.heap.string(haystack).nbytes();
+        let needle_mb = it.heap.string(needle).is_multibyte();
+        let needle_ascii_len = it.heap.string(needle).nchars() == it.heap.string(needle).nbytes();
+        let haybytes = it.heap.string(haystack).bytes()[start_byte..].to_vec();
+        // We can do a direct byte-string search if both strings have the
+        // same multibyteness, or if the needle consists of ASCII characters
+        // only.
+        let res: Option<usize> = if hay_mb {
+            if needle_mb || hay_ascii || string_ascii_p(&it.heap, needle) {
+                if needle_mb && hay_ascii && !needle_ascii_len {
+                    // Multibyte non-ASCII needle, multibyte ASCII haystack:
+                    // impossible.
+                    return Ok(Qnil);
+                }
+                memmem(&haybytes, it.heap.string(needle).bytes())
+            } else {
+                // unibyte non-ASCII needle
+                let multi_needle = it.string_to_multibyte(needle);
+                memmem(&haybytes, it.heap.string(multi_needle).bytes())
+            }
+        } else if !needle_mb || needle_ascii_len {
             memmem(&haybytes, it.heap.string(needle).bytes())
         } else {
-            // unibyte non-ASCII needle
-            let multi_needle = it.string_to_multibyte(needle);
-            memmem(&haybytes, it.heap.string(multi_needle).bytes())
-        }
-    } else if !needle_mb || needle_ascii_len {
-        memmem(&haybytes, it.heap.string(needle).bytes())
-    } else {
-        // unibyte haystack, multibyte non-ASCII needle: the only
-        // possible way we can find it is if it contains "raw bytes" (and
-        // no other non-ASCII chars.)
-        let nb = it.heap.string(needle).bytes().to_vec();
-        let mut i = 0;
-        while i < nb.len() {
-            let c = nb[i];
-            if char_byte8_head_p(c) {
-                i += 1; // Skip raw byte.
-            } else if !c.is_ascii() {
-                return Ok(Qnil); // Found a char that can't be in the haystack.
+            // unibyte haystack, multibyte non-ASCII needle: the only
+            // possible way we can find it is if it contains "raw bytes" (and
+            // no other non-ASCII chars.)
+            let nb = it.heap.string(needle).bytes().to_vec();
+            let mut i = 0;
+            while i < nb.len() {
+                let c = nb[i];
+                if char_byte8_head_p(c) {
+                    i += 1; // Skip raw byte.
+                } else if !c.is_ascii() {
+                    return Ok(Qnil); // Found a char that can't be in the haystack.
+                }
+                i += 1;
             }
-            i += 1;
+            // "Raw bytes" (aka eighth-bit) are represented differently in
+            // multibyte and unibyte strings.
+            let uni_needle = f_string_to_unibyte(it, &[needle])?;
+            memmem(&haybytes, it.heap.string(uni_needle).bytes())
+        };
+        match res {
+            None => Ok(Qnil),
+            Some(off) => {
+                let pos = string_byte_to_char(&it.heap, haystack, start_byte + off);
+                Ok(LispObject::from_fixnum(pos as i64))
+            }
         }
-        // "Raw bytes" (aka eighth-bit) are represented differently in
-        // multibyte and unibyte strings.
-        let uni_needle = f_string_to_unibyte(it, &[needle])?;
-        memmem(&haybytes, it.heap.string(uni_needle).bytes())
-    };
-    match res {
-        None => Ok(Qnil),
-        Some(off) => {
-            let pos = string_byte_to_char(&it.heap, haystack, start_byte + off);
-            Ok(LispObject::from_fixnum(pos as i64))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fobject_intervals` for strings (buffers arrive with Phase 3): a
+    /// list of `(BEG END PLIST)` per interval, including the default
+    /// (nil-plist) intervals between propertied stretches, as `traverse_intervals`
+    /// visits them; nil for a string that never had properties.
+    S_OBJECT_INTERVALS = "object-intervals", min 1;
+    fn f_object_intervals(it, object) -> EvalResult {
+        if !object.is_string() {
+            return Err(it.wrong_type_argument(Qbuffer_or_string_p, object));
         }
-    }
-}
-
-/// C: `Fobject_intervals` for strings (buffers arrive with Phase 3): a
-/// list of `(BEG END PLIST)` per interval, including the default
-/// (nil-plist) intervals between propertied stretches, as `traverse_intervals`
-/// visits them; nil for a string that never had properties.
-fn f_object_intervals(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let object = a[0];
-    if !object.is_string() {
-        return Err(it.wrong_type_argument(Qbuffer_or_string_p, object));
-    }
-    let props = it.heap.string(object).intervals().to_vec();
-    if props.is_empty() {
-        return Ok(Qnil);
-    }
-    let len = it.heap.string(object).nchars();
-    let mut items = Vec::new();
-    let mut pos = 0usize;
-    let mut push = |it: &mut Interp, b: usize, e: usize, p: LispObject| {
-        let entry = it.heap.list(&[
-            LispObject::from_fixnum(b as i64),
-            LispObject::from_fixnum(e as i64),
-            p,
-        ]);
-        items.push(entry);
-    };
-    for &(b, e, p) in &props {
-        if pos < b {
-            push(it, pos, b, Qnil);
+        let props = it.heap.string(object).intervals().to_vec();
+        if props.is_empty() {
+            return Ok(Qnil);
         }
-        push(it, b, e, p);
-        pos = e;
+        let len = it.heap.string(object).nchars();
+        let mut items = Vec::new();
+        let mut pos = 0usize;
+        let mut push = |it: &mut Interp, b: usize, e: usize, p: LispObject| {
+            let entry = it.heap.list(&[
+                LispObject::from_fixnum(b as i64),
+                LispObject::from_fixnum(e as i64),
+                p,
+            ]);
+            items.push(entry);
+        };
+        for &(b, e, p) in &props {
+            if pos < b {
+                push(it, pos, b, Qnil);
+            }
+            push(it, b, e, p);
+            pos = e;
+        }
+        if pos < len {
+            push(it, pos, len, Qnil);
+        }
+        Ok(it.heap.list(&items))
     }
-    if pos < len {
-        push(it, pos, len, Qnil);
-    }
-    Ok(it.heap.list(&items))
 }
 
-/// C: `Funibyte_char_to_multibyte`, src/character.c.
-fn f_unibyte_char_to_multibyte(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let c = it.check_character(a[0])?;
-    if c >= 0x100 {
-        let msg = format!("Not a unibyte character: {c}");
-        return Err(it.error(&msg));
+crate::defsubr! {
+    /// C: `Funibyte_char_to_multibyte`, src/character.c.
+    S_UNIBYTE_CHAR_TO_MULTIBYTE = "unibyte-char-to-multibyte", min 1;
+    fn f_unibyte_char_to_multibyte(it, ch) -> EvalResult {
+        let c = it.check_character(ch)?;
+        if c >= 0x100 {
+            let msg = format!("Not a unibyte character: {c}");
+            return Err(it.error(&msg));
+        }
+        Ok(LispObject::from_fixnum(i64::from(make_char_multibyte(c))))
     }
-    Ok(LispObject::from_fixnum(i64::from(make_char_multibyte(c))))
 }
 
-/// C: `Fmultibyte_char_to_unibyte`, src/character.c.
-fn f_multibyte_char_to_unibyte(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let cm = it.check_character(a[0])?;
-    if cm < 256 {
-        // Can't distinguish a byte read from a unibyte buffer from a
-        // latin1 char, so let's let it slide.
-        return Ok(a[0]);
+crate::defsubr! {
+    /// C: `Fmultibyte_char_to_unibyte`, src/character.c.
+    S_MULTIBYTE_CHAR_TO_UNIBYTE = "multibyte-char-to-unibyte", min 1;
+    fn f_multibyte_char_to_unibyte(it, ch) -> EvalResult {
+        let cm = it.check_character(ch)?;
+        if cm < 256 {
+            // Can't distinguish a byte read from a unibyte buffer from a
+            // latin1 char, so let's let it slide.
+            return Ok(ch);
+        }
+        Ok(LispObject::from_fixnum(i64::from(char_to_byte_safe(cm))))
     }
-    Ok(LispObject::from_fixnum(i64::from(char_to_byte_safe(cm))))
 }
 
-/// C: `Fchar_resolve_modifiers`, src/character.c.
-fn f_char_resolve_modifiers(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let c = it.check_fixnum(a[0])?;
-    Ok(LispObject::from_fixnum(char_resolve_modifier_mask(c)))
+crate::defsubr! {
+    /// C: `Fchar_resolve_modifiers`, src/character.c.
+    S_CHAR_RESOLVE_MODIFIERS = "char-resolve-modifiers", min 1;
+    fn f_char_resolve_modifiers(it, character) -> EvalResult {
+        let c = it.check_fixnum(character)?;
+        Ok(LispObject::from_fixnum(char_resolve_modifier_mask(c)))
+    }
 }
 
 /// C: the string part of `syms_of_fns` + `syms_of_character`.
 pub fn syms_of_strfns(it: &mut Interp) {
-    it.defsubr("string-distance", 2, 3, f_string_distance);
-    it.defsubr("compare-strings", 6, 7, f_compare_strings);
-    it.defsubr("string-version-lessp", 2, 2, f_string_version_lessp);
-    it.defsubr("string-collate-lessp", 2, 4, f_string_collate_lessp);
-    it.defsubr("string-collate-equalp", 2, 4, f_string_collate_equalp);
-    it.defsubr("string-make-multibyte", 1, 1, f_string_make_multibyte);
-    it.defsubr("string-make-unibyte", 1, 1, f_string_make_unibyte);
-    it.defsubr("string-as-unibyte", 1, 1, f_string_as_unibyte);
-    it.defsubr("string-as-multibyte", 1, 1, f_string_as_multibyte);
-    it.defsubr("string-to-multibyte", 1, 1, f_string_to_multibyte);
-    it.defsubr("string-to-unibyte", 1, 1, f_string_to_unibyte);
-    it.defsubr("clear-string", 1, 1, f_clear_string);
-    it.defsubr("value<", 2, 2, f_valuelt);
-    it.defsubr("widget-put", 3, 3, f_widget_put);
-    it.defsubr("widget-get", 2, 2, f_widget_get);
-    it.defsubr("widget-apply", 2, MANY, f_widget_apply);
-    it.defsubr("base64-encode-string", 1, 2, f_base64_encode_string);
-    it.defsubr("base64url-encode-string", 1, 2, f_base64url_encode_string);
-    it.defsubr("base64-decode-string", 1, 3, f_base64_decode_string);
-    it.defsubr("secure-hash-algorithms", 0, 0, f_secure_hash_algorithms);
-    it.defsubr("md5", 1, 5, f_md5);
-    it.defsubr("secure-hash", 2, 5, f_secure_hash);
-    it.defsubr("string-search", 2, 3, f_string_search);
-    it.defsubr("object-intervals", 1, 1, f_object_intervals);
-    it.defsubr(
-        "unibyte-char-to-multibyte",
-        1,
-        1,
-        f_unibyte_char_to_multibyte,
-    );
-    it.defsubr(
-        "multibyte-char-to-unibyte",
-        1,
-        1,
-        f_multibyte_char_to_unibyte,
-    );
-    it.defsubr("char-resolve-modifiers", 1, 1, f_char_resolve_modifiers);
+    it.register_subrs(&[
+        S_STRING_DISTANCE,
+        S_COMPARE_STRINGS,
+        S_STRING_VERSION_LESSP,
+        S_STRING_COLLATE_LESSP,
+        S_STRING_COLLATE_EQUALP,
+        S_STRING_MAKE_MULTIBYTE,
+        S_STRING_MAKE_UNIBYTE,
+        S_STRING_AS_UNIBYTE,
+        S_STRING_AS_MULTIBYTE,
+        S_STRING_TO_MULTIBYTE,
+        S_STRING_TO_UNIBYTE,
+        S_CLEAR_STRING,
+        S_VALUELT,
+        S_WIDGET_PUT,
+        S_WIDGET_GET,
+        S_WIDGET_APPLY,
+        S_BASE64_ENCODE_STRING,
+        S_BASE64URL_ENCODE_STRING,
+        S_BASE64_DECODE_STRING,
+        S_SECURE_HASH_ALGORITHMS,
+        S_MD5,
+        S_SECURE_HASH,
+        S_STRING_SEARCH,
+        S_OBJECT_INTERVALS,
+        S_UNIBYTE_CHAR_TO_MULTIBYTE,
+        S_MULTIBYTE_CHAR_TO_UNIBYTE,
+        S_CHAR_RESOLVE_MODIFIERS,
+    ]);
 }

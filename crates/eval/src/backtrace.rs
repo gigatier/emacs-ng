@@ -191,126 +191,131 @@ fn backtrace_eval_unrewind(it: &mut Interp, distance: LispObject) {
     let _ = it.specpdl_unrewind(distance.xfixnum());
 }
 
-/// C: `Fbacktrace_debug`.
-fn f_backtrace_debug(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (level, flag, base) = (a[0], a[1], a[2]);
-    it.check_fixnum(level)?;
-    if let Some(f) = it.get_backtrace_frame(level, base)?
-        && let SpecBinding::Backtrace { debug_on_exit, .. } = &mut it.specpdl[f]
-    {
-        *debug_on_exit = !flag.is_nil();
-    }
-    Ok(flag)
-}
-
-/// C: `Fmapbacktrace`.
-fn f_mapbacktrace(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (function, base) = (a[0], a[1]);
-    let mut pdl = it.get_backtrace_starting_at(base);
-    while let Some(f) = pdl {
-        it.backtrace_frame_apply(function, Some(f))?;
-        // The index stays valid even if FUNCTION grew the specpdl.
-        pdl = it.backtrace_next(f);
-    }
-    Ok(Qnil)
-}
-
-/// C: `Fbacktrace_frame_internal`.
-fn f_backtrace_frame_internal(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (function, nframes, base) = (a[0], a[1], a[2]);
-    let frame = it.get_backtrace_frame(nframes, base)?;
-    it.backtrace_frame_apply(function, frame)
-}
-
-/// C: `Fbacktrace__frames_from_thread` — `CHECK_THREAD`; there are no
-/// thread objects here, so every argument fails that check.
-fn f_backtrace_frames_from_thread(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let threadp = it.heap.intern("threadp");
-    Err(it.wrong_type_argument(threadp, a[0]))
-}
-
-/// C: `Fbacktrace_eval`.
-fn f_backtrace_eval(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (exp, nframes, base) = (a[0], a[1], a[2]);
-    let frame = it.get_backtrace_frame(nframes, base)?;
-    let Some(f) = frame else {
-        return Err(it.error("Activation frame not found!"));
-    };
-    it.with_unwind(|it| {
-        let distance = (it.specpdl.len() - f) as i64;
-        it.specpdl_unrewind(distance)?;
-        it.record_unwind_protect(backtrace_eval_unrewind, LispObject::from_fixnum(-distance));
-        // Use eval_sub rather than Feval since the main motivation behind
-        // backtrace-eval is to be able to get/set the value of lexical
-        // variables from the debugger.
-        it.eval_sub(exp)
-    })
-}
-
-/// C: `Fbacktrace__locals`.
-fn f_backtrace_locals(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (nframes, base) = (a[0], a[1]);
-    let frame = it.get_backtrace_frame(nframes, base)?;
-    let prev_n = LispObject::from_fixnum(nframes.as_fixnum().unwrap_or(0) - 1);
-    let prevframe = it.get_backtrace_frame(prev_n, base)?;
-    let Some(prev) = prevframe else {
-        return Err(it.error("Activation frame not found!"));
-    };
-    let Some(f) = frame else {
-        return Err(it.error("Activation frame not found!"));
-    };
-    let distance = (it.specpdl.len() - f) as i64;
-    // The specpdl entries normally contain the symbol being bound along
-    // with its `old_value', so it can be restored. The new value is
-    // either the variable's current value or the `old_value' of the next
-    // entry for it; `backtrace_eval_unrewind' swaps the roles, so after
-    // it `old_value' holds the new value.
-    it.specpdl_unrewind(distance)?;
-    let mut result = Qnil;
-    let mut idx = prev;
-    while idx > f {
-        if let SpecBinding::Let {
-            symbol, old_value, ..
-        } = it.specpdl[idx]
+crate::defsubr! {
+    /// C: `Fbacktrace_debug`.
+    S_BACKTRACE_DEBUG = "backtrace-debug", min 2;
+    fn f_backtrace_debug(it, level, flag, base) -> EvalResult {
+        it.check_fixnum(level)?;
+        if let Some(f) = it.get_backtrace_frame(level, base)?
+            && let SpecBinding::Backtrace { debug_on_exit, .. } = &mut it.specpdl[f]
         {
-            if symbol == Qinternal_interpreter_environment {
-                let mut env = old_value;
-                while env.is_cons() {
-                    let binding = it.heap.car(env);
-                    if binding.is_cons() {
-                        let pair = it.heap.cons(it.heap.car(binding), it.heap.cdr(binding));
-                        result = it.heap.cons(pair, result);
-                    }
-                    env = it.heap.cdr(env);
-                }
-            } else {
-                let pair = it.heap.cons(symbol, old_value);
-                result = it.heap.cons(pair, result);
-            }
+            *debug_on_exit = !flag.is_nil();
         }
-        idx -= 1;
+        Ok(flag)
     }
-    // Restore values from specpdl to original place.
-    it.specpdl_unrewind(-distance)?;
-    Ok(result)
+}
+
+crate::defsubr! {
+    /// C: `Fmapbacktrace`.
+    S_MAPBACKTRACE = "mapbacktrace", min 1;
+    fn f_mapbacktrace(it, function, base) -> EvalResult {
+        let mut pdl = it.get_backtrace_starting_at(base);
+        while let Some(f) = pdl {
+            it.backtrace_frame_apply(function, Some(f))?;
+            // The index stays valid even if FUNCTION grew the specpdl.
+            pdl = it.backtrace_next(f);
+        }
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fbacktrace_frame_internal`.
+    S_BACKTRACE_FRAME_INTERNAL = "backtrace-frame--internal", min 3;
+    fn f_backtrace_frame_internal(it, function, nframes, base) -> EvalResult {
+        let frame = it.get_backtrace_frame(nframes, base)?;
+        it.backtrace_frame_apply(function, frame)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fbacktrace__frames_from_thread` — `CHECK_THREAD`; there are no
+    /// thread objects here, so every argument fails that check.
+    S_BACKTRACE_FRAMES_FROM_THREAD = "backtrace--frames-from-thread", min 1;
+    fn f_backtrace_frames_from_thread(it, thread) -> EvalResult {
+        let threadp = it.heap.intern("threadp");
+        Err(it.wrong_type_argument(threadp, thread))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fbacktrace_eval`.
+    S_BACKTRACE_EVAL = "backtrace-eval", min 2;
+    fn f_backtrace_eval(it, exp, nframes, base) -> EvalResult {
+        let frame = it.get_backtrace_frame(nframes, base)?;
+        let Some(f) = frame else {
+            return Err(it.error("Activation frame not found!"));
+        };
+        it.with_unwind(|it| {
+            let distance = (it.specpdl.len() - f) as i64;
+            it.specpdl_unrewind(distance)?;
+            it.record_unwind_protect(backtrace_eval_unrewind, LispObject::from_fixnum(-distance));
+            // Use eval_sub rather than Feval since the main motivation behind
+            // backtrace-eval is to be able to get/set the value of lexical
+            // variables from the debugger.
+            it.eval_sub(exp)
+        })
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fbacktrace__locals`.
+    S_BACKTRACE_LOCALS = "backtrace--locals", min 1;
+    fn f_backtrace_locals(it, nframes, base) -> EvalResult {
+        let frame = it.get_backtrace_frame(nframes, base)?;
+        let prev_n = LispObject::from_fixnum(nframes.as_fixnum().unwrap_or(0) - 1);
+        let prevframe = it.get_backtrace_frame(prev_n, base)?;
+        let Some(prev) = prevframe else {
+            return Err(it.error("Activation frame not found!"));
+        };
+        let Some(f) = frame else {
+            return Err(it.error("Activation frame not found!"));
+        };
+        let distance = (it.specpdl.len() - f) as i64;
+        // The specpdl entries normally contain the symbol being bound along
+        // with its `old_value', so it can be restored. The new value is
+        // either the variable's current value or the `old_value' of the next
+        // entry for it; `backtrace_eval_unrewind' swaps the roles, so after
+        // it `old_value' holds the new value.
+        it.specpdl_unrewind(distance)?;
+        let mut result = Qnil;
+        let mut idx = prev;
+        while idx > f {
+            if let SpecBinding::Let {
+                symbol, old_value, ..
+            } = it.specpdl[idx]
+            {
+                if symbol == Qinternal_interpreter_environment {
+                    let mut env = old_value;
+                    while env.is_cons() {
+                        let binding = it.heap.car(env);
+                        if binding.is_cons() {
+                            let pair = it.heap.cons(it.heap.car(binding), it.heap.cdr(binding));
+                            result = it.heap.cons(pair, result);
+                        }
+                        env = it.heap.cdr(env);
+                    }
+                } else {
+                    let pair = it.heap.cons(symbol, old_value);
+                    result = it.heap.cons(pair, result);
+                }
+            }
+            idx -= 1;
+        }
+        // Restore values from specpdl to original place.
+        it.specpdl_unrewind(-distance)?;
+        Ok(result)
+    }
 }
 
 /// C: the backtrace DEFUNs of `syms_of_eval`.
 pub fn syms_of_backtrace(it: &mut Interp) {
-    it.defsubr("backtrace-debug", 2, 3, f_backtrace_debug);
-    it.defsubr("mapbacktrace", 1, 2, f_mapbacktrace);
-    it.defsubr(
-        "backtrace-frame--internal",
-        3,
-        3,
-        f_backtrace_frame_internal,
-    );
-    it.defsubr(
-        "backtrace--frames-from-thread",
-        1,
-        1,
-        f_backtrace_frames_from_thread,
-    );
-    it.defsubr("backtrace-eval", 2, 3, f_backtrace_eval);
-    it.defsubr("backtrace--locals", 1, 2, f_backtrace_locals);
+    it.register_subrs(&[
+        S_BACKTRACE_DEBUG,
+        S_MAPBACKTRACE,
+        S_BACKTRACE_FRAME_INTERNAL,
+        S_BACKTRACE_FRAMES_FROM_THREAD,
+        S_BACKTRACE_EVAL,
+        S_BACKTRACE_LOCALS,
+    ]);
 }

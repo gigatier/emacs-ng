@@ -1587,292 +1587,356 @@ impl Interp {
 // DEFUN wrappers.
 // --------------------------------------------------------------------
 
-/// C: `For`.
-fn f_or(it: &mut Interp, mut args: LispObject) -> EvalResult {
-    let mut val = Qnil;
-    while args.is_cons() {
-        let arg = it.heap.car(args);
-        args = it.heap.cdr(args);
-        val = it.eval_sub(arg)?;
-        if !val.is_nil() {
-            break;
-        }
-    }
-    Ok(val)
-}
-
-/// C: `Fand`.
-fn f_and(it: &mut Interp, mut args: LispObject) -> EvalResult {
-    let mut val = Qt;
-    while args.is_cons() {
-        let arg = it.heap.car(args);
-        args = it.heap.cdr(args);
-        val = it.eval_sub(arg)?;
-        if val.is_nil() {
-            break;
-        }
-    }
-    Ok(val)
-}
-
-/// C: `Fif`.
-fn f_if(it: &mut Interp, args: LispObject) -> EvalResult {
-    let cond = it.eval_sub(it.heap.car(args))?;
-    let rest = it.heap.cdr(args);
-    if !cond.is_nil() {
-        let then = it.fcar(rest)?;
-        return it.eval_sub(then);
-    }
-    let elses = it.fcdr(rest)?;
-    it.progn(elses)
-}
-
-/// C: `Fcond`.
-fn f_cond(it: &mut Interp, mut args: LispObject) -> EvalResult {
-    let mut val = args;
-    while args.is_cons() {
-        let clause = it.heap.car(args);
-        let test = it.fcar(clause)?;
-        val = it.eval_sub(test)?;
-        if !val.is_nil() {
-            let body = it.heap.cdr(clause);
-            if !body.is_nil() {
-                val = it.progn(body)?;
+crate::defspecial! {
+    /// C: `For`.
+    S_OR = "or", min 0;
+    fn f_or(it, args) -> EvalResult {
+        let mut args = args;
+        let mut val = Qnil;
+        while args.is_cons() {
+            let arg = it.heap.car(args);
+            args = it.heap.cdr(args);
+            val = it.eval_sub(arg)?;
+            if !val.is_nil() {
+                break;
             }
-            break;
         }
-        args = it.heap.cdr(args);
+        Ok(val)
     }
-    Ok(val)
 }
 
-/// C: `Fprogn`.
-fn f_progn(it: &mut Interp, body: LispObject) -> EvalResult {
-    it.progn(body)
-}
-
-/// C: `Fprog1`.
-fn f_prog1(it: &mut Interp, args: LispObject) -> EvalResult {
-    let val = it.eval_sub(it.heap.car(args))?;
-    it.with_root(val, |it| it.progn(it.heap.cdr(args)))?;
-    Ok(val)
-}
-
-/// C: `Fsetq`.
-fn f_setq(it: &mut Interp, args: LispObject) -> EvalResult {
-    let mut val = args;
-    let mut tail = args;
-    let mut nargs: i64 = 0;
-    while tail.is_cons() {
-        let sym = it.heap.car(tail);
-        tail = it.heap.cdr(tail);
-        if !tail.is_cons() {
-            let n = LispObject::from_fixnum(nargs + 1);
-            return Err(it.xsignal2(Qwrong_number_of_arguments, Qsetq, n));
+crate::defspecial! {
+    /// C: `Fand`.
+    S_AND = "and", min 0;
+    fn f_and(it, args) -> EvalResult {
+        let mut args = args;
+        let mut val = Qt;
+        while args.is_cons() {
+            let arg = it.heap.car(args);
+            args = it.heap.cdr(args);
+            val = it.eval_sub(arg)?;
+            if val.is_nil() {
+                break;
+            }
         }
-        let arg = it.heap.car(tail);
-        tail = it.heap.cdr(tail);
-        val = it.eval_sub(arg)?;
-        // Like for eval_sub, we do not check declared_special here since
-        // it's been done when let-binding.
-        let lex_binding = if sym.is_symbol() {
-            it.assq_no_quit(sym, it.lexenv())
-        } else {
-            Qnil
+        Ok(val)
+    }
+}
+
+crate::defspecial! {
+    /// C: `Fif`.
+    S_IF = "if", min 2;
+    fn f_if(it, args) -> EvalResult {
+        let cond = it.eval_sub(it.heap.car(args))?;
+        let rest = it.heap.cdr(args);
+        if !cond.is_nil() {
+            let then = it.fcar(rest)?;
+            return it.eval_sub(then);
+        }
+        let elses = it.fcdr(rest)?;
+        it.progn(elses)
+    }
+}
+
+crate::defspecial! {
+    /// C: `Fcond`.
+    S_COND = "cond", min 0;
+    fn f_cond(it, args) -> EvalResult {
+        let mut args = args;
+        let mut val = args;
+        while args.is_cons() {
+            let clause = it.heap.car(args);
+            let test = it.fcar(clause)?;
+            val = it.eval_sub(test)?;
+            if !val.is_nil() {
+                let body = it.heap.cdr(clause);
+                if !body.is_nil() {
+                    val = it.progn(body)?;
+                }
+                break;
+            }
+            args = it.heap.cdr(args);
+        }
+        Ok(val)
+    }
+}
+
+crate::defspecial! {
+    /// C: `Fprogn`.
+    S_PROGN = "progn", min 0;
+    fn f_progn(it, body) -> EvalResult {
+        it.progn(body)
+    }
+}
+
+crate::defspecial! {
+    /// C: `Fprog1`.
+    S_PROG1 = "prog1", min 1;
+    fn f_prog1(it, args) -> EvalResult {
+        let val = it.eval_sub(it.heap.car(args))?;
+        it.with_root(val, |it| it.progn(it.heap.cdr(args)))?;
+        Ok(val)
+    }
+}
+
+crate::defspecial! {
+    /// C: `Fsetq`.
+    S_SETQ = "setq", min 0;
+    fn f_setq(it, args) -> EvalResult {
+        let mut val = args;
+        let mut tail = args;
+        let mut nargs: i64 = 0;
+        while tail.is_cons() {
+            let sym = it.heap.car(tail);
+            tail = it.heap.cdr(tail);
+            if !tail.is_cons() {
+                let n = LispObject::from_fixnum(nargs + 1);
+                return Err(it.xsignal2(Qwrong_number_of_arguments, Qsetq, n));
+            }
+            let arg = it.heap.car(tail);
+            tail = it.heap.cdr(tail);
+            val = it.eval_sub(arg)?;
+            // Like for eval_sub, we do not check declared_special here since
+            // it's been done when let-binding.
+            let lex_binding = if sym.is_symbol() {
+                it.assq_no_quit(sym, it.lexenv())
+            } else {
+                Qnil
+            };
+            if !lex_binding.is_nil() {
+                it.heap.set_cdr(lex_binding, val); // SYM is lexically bound.
+            } else {
+                it.set(sym, val)?; // SYM is dynamically bound.
+            }
+            nargs += 2;
+        }
+        Ok(val)
+    }
+}
+
+crate::defspecial! {
+    /// C: `Fquote`.
+    S_QUOTE = "quote", min 1;
+    fn f_quote(it, args) -> EvalResult {
+        if !it.heap.cdr(args).is_nil() {
+            let n = it.flength(args)?;
+            return Err(it.xsignal2(Qwrong_number_of_arguments, Qquote, n));
+        }
+        Ok(it.heap.car(args))
+    }
+}
+
+crate::defspecial! {
+    /// C: `Ffunction`.
+    S_FUNCTION = "function", min 1;
+    fn f_function(it, args) -> EvalResult {
+        it.f_function_impl(args)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fmake_interpreted_closure`.
+    S_MAKE_INTERPRETED_CLOSURE = "make-interpreted-closure", min 3;
+    fn f_make_interpreted_closure(it, args, body, env, docstring, iform) -> EvalResult {
+        it.make_interpreted_closure(args, body, env, docstring, iform)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fdefvaralias`.
+    S_DEFVARALIAS = "defvaralias", min 2;
+    fn f_defvaralias(it, new_alias, base_variable, docstring) -> EvalResult {
+        it.defvaralias(new_alias, base_variable, docstring)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fdefault_toplevel_value`.
+    S_DEFAULT_TOPLEVEL_VALUE = "default-toplevel-value", min 1;
+    fn f_default_toplevel_value(it, symbol) -> EvalResult {
+        let value = match it.default_toplevel_binding(symbol) {
+            Some(b) => match &it.specpdl[b] {
+                SpecBinding::Let { old_value, .. } => *old_value,
+                _ => unreachable!(),
+            },
+            None => it.default_value_raw(symbol)?,
         };
-        if !lex_binding.is_nil() {
-            it.heap.set_cdr(lex_binding, val); // SYM is lexically bound.
+        if value != Qunbound {
+            Ok(value)
         } else {
-            it.set(sym, val)?; // SYM is dynamically bound.
-        }
-        nargs += 2;
-    }
-    Ok(val)
-}
-
-/// C: `Fquote`.
-fn f_quote(it: &mut Interp, args: LispObject) -> EvalResult {
-    if !it.heap.cdr(args).is_nil() {
-        let n = it.flength(args)?;
-        return Err(it.xsignal2(Qwrong_number_of_arguments, Qquote, n));
-    }
-    Ok(it.heap.car(args))
-}
-
-/// C: `Ffunction`.
-fn f_function(it: &mut Interp, args: LispObject) -> EvalResult {
-    it.f_function_impl(args)
-}
-
-/// C: `Fmake_interpreted_closure`.
-fn f_make_interpreted_closure(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.make_interpreted_closure(a[0], a[1], a[2], a[3], a[4])
-}
-
-/// C: `Fdefvaralias`.
-fn f_defvaralias(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.defvaralias(a[0], a[1], a[2])
-}
-
-/// C: `Fdefault_toplevel_value`.
-fn f_default_toplevel_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let symbol = a[0];
-    let value = match it.default_toplevel_binding(symbol) {
-        Some(b) => match &it.specpdl[b] {
-            SpecBinding::Let { old_value, .. } => *old_value,
-            _ => unreachable!(),
-        },
-        None => it.default_value_raw(symbol)?,
-    };
-    if value != Qunbound {
-        Ok(value)
-    } else {
-        Err(it.xsignal1(Qvoid_variable, symbol))
-    }
-}
-
-/// C: `Fset_default_toplevel_value`.
-fn f_set_default_toplevel_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (symbol, value) = (a[0], a[1]);
-    match it.default_toplevel_binding(symbol) {
-        Some(b) => {
-            if let SpecBinding::Let { old_value, .. } = &mut it.specpdl[b] {
-                *old_value = value;
-            }
-        }
-        None => {
-            it.set_default(symbol, value)?;
+            Err(it.xsignal1(Qvoid_variable, symbol))
         }
     }
-    Ok(Qnil)
 }
 
-/// C: `Finternal__define_uninitialized_variable`.
-fn f_internal_define_uninitialized_variable(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.define_uninitialized_variable(a[0], a[1])
-}
-
-/// C: `Fdefvar`.
-fn f_defvar(it: &mut Interp, args: LispObject) -> EvalResult {
-    let sym = it.heap.car(args);
-    let tail = it.heap.cdr(args);
-    it.check_symbol(sym)?;
-    if !tail.is_nil() {
-        let t1 = it.heap.cdr(tail);
-        if !t1.is_nil() && !it.heap.cdr(t1).is_nil() {
-            return Err(it.error("Too many arguments"));
-        }
-        let exp = it.heap.car(tail);
-        let doc = it.car_or_nil(t1);
-        it.defvar_impl(sym, exp, doc, true)
-    } else if !it.lexenv().is_nil() && !it.heap.symbol(sym).declared_special {
-        // A simple (defvar foo) with lexical scoping does "nothing"
-        // except declare that var to be dynamically scoped *locally*
-        // (i.e. within the current file or let-block).
-        let env = it.lexenv();
-        let new = it.heap.cons(sym, env);
-        it.set_lexenv(new);
-        Ok(sym)
-    } else {
-        // Simple (defvar <var>) should not count as a definition at all.
-        Ok(sym)
-    }
-}
-
-/// C: `Fdefvar_1`.
-fn f_defvar_1(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.defvar_impl(a[0], a[1], a[2], false)
-}
-
-/// C: `Fdefconst`.
-fn f_defconst(it: &mut Interp, args: LispObject) -> EvalResult {
-    let sym = it.heap.car(args);
-    it.check_symbol(sym)?;
-    let rest = it.heap.cdr(args);
-    let mut docstring = Qnil;
-    let dd = it.heap.cdr(rest);
-    if !dd.is_nil() {
-        if !it.heap.cdr(dd).is_nil() {
-            return Err(it.error("Too many arguments"));
-        }
-        docstring = it.heap.car(dd);
-    }
-    let tem = it.eval_sub(it.heap.car(rest))?;
-    it.defconst_1(sym, tem, docstring)
-}
-
-/// C: `Fdefconst_1`.
-fn f_defconst_1(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.defconst_1(a[0], a[1], a[2])
-}
-
-/// C: `Fmake_var_non_special` ("internal-make-var-non-special").
-fn f_internal_make_var_non_special(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    it.heap.symbol_mut(a[0]).declared_special = false;
-    Ok(Qnil)
-}
-
-/// C: `FletX` (`let*`).
-fn f_letx(it: &mut Interp, args: LispObject) -> EvalResult {
-    let lexenv = it.lexenv();
-    let varlist = it.heap.car(args);
-    it.with_unwind(|it| {
-        let mut tail = varlist;
-        let mut iter = lisp_core::TailIter::new(varlist);
-        while let Some(t) = iter.step(&it.heap) {
-            tail = t;
-            let elt = it.heap.car(tail);
-            let (var, val);
-            if elt.is_symbol() {
-                var = elt;
-                val = Qnil;
-            } else {
-                var = it.fcar(elt)?;
-                let c = it.heap.cdr(elt);
-                if !it.fcdr(c)?.is_nil() {
-                    return Err(it.signal_error("`let' bindings can have only one value-form", elt));
+crate::defsubr! {
+    /// C: `Fset_default_toplevel_value`.
+    S_SET_DEFAULT_TOPLEVEL_VALUE = "set-default-toplevel-value", min 2;
+    fn f_set_default_toplevel_value(it, symbol, value) -> EvalResult {
+        match it.default_toplevel_binding(symbol) {
+            Some(b) => {
+                if let SpecBinding::Let { old_value, .. } = &mut it.specpdl[b] {
+                    *old_value = value;
                 }
-                let vf = it.fcar(c)?;
-                val = it.eval_sub(vf)?;
             }
-            if !var.is_symbol() {
-                return Err(it.wrong_type_argument(Qsymbolp, var));
+            None => {
+                it.set_default(symbol, value)?;
             }
-            let cur_env = it.lexenv();
-            if !lexenv.is_nil()
-                && !it.heap.symbol(var).declared_special
-                && it.memq_no_quit(var, cur_env).is_nil()
-            {
-                // Lexically bind VAR by adding it to the interpreter's
-                // binding alist.
-                let cell = it.heap.cons(var, val);
-                let newenv = it.heap.cons(cell, cur_env);
-                if cur_env == lexenv {
-                    // Save the old lexical environment on the specpdl
-                    // stack, but only for the first lexical binding.
-                    it.specbind(Qinternal_interpreter_environment, newenv)?;
+        }
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Finternal__define_uninitialized_variable`.
+    S_INTERNAL_DEFINE_UNINITIALIZED_VARIABLE = "internal--define-uninitialized-variable", min 1;
+    fn f_internal_define_uninitialized_variable(it, symbol, doc) -> EvalResult {
+        it.define_uninitialized_variable(symbol, doc)
+    }
+}
+
+crate::defspecial! {
+    /// C: `Fdefvar`.
+    S_DEFVAR = "defvar", min 1;
+    fn f_defvar(it, args) -> EvalResult {
+        let sym = it.heap.car(args);
+        let tail = it.heap.cdr(args);
+        it.check_symbol(sym)?;
+        if !tail.is_nil() {
+            let t1 = it.heap.cdr(tail);
+            if !t1.is_nil() && !it.heap.cdr(t1).is_nil() {
+                return Err(it.error("Too many arguments"));
+            }
+            let exp = it.heap.car(tail);
+            let doc = it.car_or_nil(t1);
+            it.defvar_impl(sym, exp, doc, true)
+        } else if !it.lexenv().is_nil() && !it.heap.symbol(sym).declared_special {
+            // A simple (defvar foo) with lexical scoping does "nothing"
+            // except declare that var to be dynamically scoped *locally*
+            // (i.e. within the current file or let-block).
+            let env = it.lexenv();
+            let new = it.heap.cons(sym, env);
+            it.set_lexenv(new);
+            Ok(sym)
+        } else {
+            // Simple (defvar <var>) should not count as a definition at all.
+            Ok(sym)
+        }
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fdefvar_1`.
+    S_DEFVAR_1 = "defvar-1", min 2;
+    fn f_defvar_1(it, sym, initvalue, docstring) -> EvalResult {
+        it.defvar_impl(sym, initvalue, docstring, false)
+    }
+}
+
+crate::defspecial! {
+    /// C: `Fdefconst`.
+    S_DEFCONST = "defconst", min 2;
+    fn f_defconst(it, args) -> EvalResult {
+        let sym = it.heap.car(args);
+        it.check_symbol(sym)?;
+        let rest = it.heap.cdr(args);
+        let mut docstring = Qnil;
+        let dd = it.heap.cdr(rest);
+        if !dd.is_nil() {
+            if !it.heap.cdr(dd).is_nil() {
+                return Err(it.error("Too many arguments"));
+            }
+            docstring = it.heap.car(dd);
+        }
+        let tem = it.eval_sub(it.heap.car(rest))?;
+        it.defconst_1(sym, tem, docstring)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fdefconst_1`.
+    S_DEFCONST_1 = "defconst-1", min 2;
+    fn f_defconst_1(it, sym, initvalue, docstring) -> EvalResult {
+        it.defconst_1(sym, initvalue, docstring)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fmake_var_non_special` ("internal-make-var-non-special").
+    S_INTERNAL_MAKE_VAR_NON_SPECIAL = "internal-make-var-non-special", min 1;
+    fn f_internal_make_var_non_special(it, symbol) -> EvalResult {
+        it.check_symbol(symbol)?;
+        it.heap.symbol_mut(symbol).declared_special = false;
+        Ok(Qnil)
+    }
+}
+
+crate::defspecial! {
+    /// C: `FletX` (`let*`).
+    S_LETX = "let*", min 1;
+    fn f_letx(it, args) -> EvalResult {
+        let lexenv = it.lexenv();
+        let varlist = it.heap.car(args);
+        it.with_unwind(|it| {
+            let mut tail = varlist;
+            let mut iter = lisp_core::TailIter::new(varlist);
+            while let Some(t) = iter.step(&it.heap) {
+                tail = t;
+                let elt = it.heap.car(tail);
+                let (var, val);
+                if elt.is_symbol() {
+                    var = elt;
+                    val = Qnil;
                 } else {
-                    it.set_lexenv(newenv);
+                    var = it.fcar(elt)?;
+                    let c = it.heap.cdr(elt);
+                    if !it.fcdr(c)?.is_nil() {
+                        return Err(it.signal_error("`let' bindings can have only one value-form", elt));
+                    }
+                    let vf = it.fcar(c)?;
+                    val = it.eval_sub(vf)?;
                 }
-            } else {
-                it.specbind(var, val)?;
+                if !var.is_symbol() {
+                    return Err(it.wrong_type_argument(Qsymbolp, var));
+                }
+                let cur_env = it.lexenv();
+                if !lexenv.is_nil()
+                    && !it.heap.symbol(var).declared_special
+                    && it.memq_no_quit(var, cur_env).is_nil()
+                {
+                    // Lexically bind VAR by adding it to the interpreter's
+                    // binding alist.
+                    let cell = it.heap.cons(var, val);
+                    let newenv = it.heap.cons(cell, cur_env);
+                    if cur_env == lexenv {
+                        // Save the old lexical environment on the specpdl
+                        // stack, but only for the first lexical binding.
+                        it.specbind(Qinternal_interpreter_environment, newenv)?;
+                    } else {
+                        it.set_lexenv(newenv);
+                    }
+                } else {
+                    it.specbind(var, val)?;
+                }
             }
-        }
-        if iter.cycle {
-            return Err(it.circular_list(iter.tail));
-        }
-        let _ = tail;
-        it.check_list_end(iter.tail, varlist)?;
-        it.progn(it.heap.cdr(args))
-    })
+            if iter.cycle {
+                return Err(it.circular_list(iter.tail));
+            }
+            let _ = tail;
+            it.check_list_end(iter.tail, varlist)?;
+            it.progn(it.heap.cdr(args))
+        })
+    }
 }
 
-/// C: `Flet`.
-fn f_let(it: &mut Interp, args: LispObject) -> EvalResult {
-    // The temporaries' roots and the bindings are both dropped on every
-    // exit.
-    it.with_unwind(|it| it.with_root_scope(|it| f_let_body(it, args)))
+crate::defspecial! {
+    /// C: `Flet`.
+    S_LET = "let", min 1;
+    fn f_let(it, args) -> EvalResult {
+        // The temporaries' roots and the bindings are both dropped on every
+        // exit.
+        it.with_unwind(|it| it.with_root_scope(|it| f_let_body(it, args)))
+    }
 }
 
 fn f_let_body(it: &mut Interp, args: LispObject) -> EvalResult {
@@ -1931,127 +1995,168 @@ fn f_let_body(it: &mut Interp, args: LispObject) -> EvalResult {
     it.progn(it.heap.cdr(args))
 }
 
-/// C: `Fwhile`.
-fn f_while(it: &mut Interp, args: LispObject) -> EvalResult {
-    let test = it.heap.car(args);
-    let body = it.heap.cdr(args);
-    while !it.eval_sub(test)?.is_nil() {
-        it.progn(body)?;
-    }
-    Ok(Qnil)
-}
-
-/// C: `Fmacroexpand`.
-fn f_macroexpand(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.macroexpand(a[0], a[1])
-}
-
-/// C: `Fcatch`.
-fn f_catch(it: &mut Interp, args: LispObject) -> EvalResult {
-    let tag = it.eval_sub(it.heap.car(args))?;
-    it.internal_catch(tag, it.heap.cdr(args))
-}
-
-/// C: `Fthrow`.
-fn f_throw(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Err(it.throw(a[0], a[1]))
-}
-
-/// C: `Funwind_protect`.
-fn f_unwind_protect(it: &mut Interp, args: LispObject) -> EvalResult {
-    it.with_unwind(|it| {
-        it.record_unwind_forms(it.heap.cdr(args));
-        it.eval_sub(it.heap.car(args))
-    })
-}
-
-/// C: `Fcondition_case`.
-fn f_condition_case(it: &mut Interp, args: LispObject) -> EvalResult {
-    let var = it.heap.car(args);
-    let rest = it.heap.cdr(args);
-    let bodyform = it.heap.car(rest);
-    let handlers = it.heap.cdr(rest);
-    it.condition_case(var, bodyform, handlers)
-}
-
-/// C: `Fhandler_bind_1`.
-fn f_handler_bind_1(it: &mut Interp, args: &[LispObject]) -> EvalResult {
-    let nargs = args.len();
-    let bodyfun = args[0];
-    if nargs.is_multiple_of(2) {
-        return Err(it.error("Trailing CONDITIONS without HANDLER in `handler-bind`"));
-    }
-    let base = it.handler_depth();
-    let mut count = 0usize;
-    // C: for (ptrdiff_t i = nargs - 2; i > 0; i -= 2) — signed.
-    let mut i = nargs as i64 - 2;
-    while i > 0 {
-        let conditions = args[i as usize];
-        let handler = args[i as usize + 1];
-        if !conditions.is_nil() {
-            let conditions = if conditions.is_cons() {
-                conditions
-            } else {
-                it.heap.list(&[conditions])
-            };
-            it.push_handler(HandlerKind::HandlerBind {
-                conditions,
-                handler,
-                skip: count,
-            });
-            count += 1;
+crate::defspecial! {
+    /// C: `Fwhile`.
+    S_WHILE = "while", min 1;
+    fn f_while(it, args) -> EvalResult {
+        let test = it.heap.car(args);
+        let body = it.heap.cdr(args);
+        while !it.eval_sub(test)?.is_nil() {
+            it.progn(body)?;
         }
-        i -= 2;
+        Ok(Qnil)
     }
-    let ret = it.call0(bodyfun);
-    it.handlers.truncate(base);
-    ret
 }
 
-/// C: `Fsignal`.
-fn f_signal(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Err(it.xsignal(a[0], a[1]))
-}
-
-/// C: `Fcommandp`.
-fn f_commandp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.commandp(a[0], a[1])
-}
-
-/// C: `Fautoload`.
-fn f_autoload(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (function, file, docstring, interactive, typ) = (a[0], a[1], a[2], a[3], a[4]);
-    it.check_symbol(function)?;
-    it.check_string(file)?;
-    // If function is defined and not as an autoload, don't override.
-    let cur = it.heap.symbol(function).function;
-    if !cur.is_nil() && !(cur.is_cons() && it.heap.car(cur) == Qautoload) {
-        return Ok(Qnil);
+crate::defsubr! {
+    /// C: `Fmacroexpand`.
+    S_MACROEXPAND = "macroexpand", min 1;
+    fn f_macroexpand(it, form, environment) -> EvalResult {
+        it.macroexpand(form, environment)
     }
-    let def = it
-        .heap
-        .list(&[Qautoload, file, docstring, interactive, typ]);
-    it.defalias(function, def, Qnil)
 }
 
-/// C: `Fautoload_do_load`.
-fn f_autoload_do_load(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.autoload_do_load(a[0], a[1], a[2])
+crate::defspecial! {
+    /// C: `Fcatch`.
+    S_CATCH = "catch", min 1;
+    fn f_catch(it, args) -> EvalResult {
+        let tag = it.eval_sub(it.heap.car(args))?;
+        it.internal_catch(tag, it.heap.cdr(args))
+    }
 }
 
-/// C: `Feval`.
-fn f_eval(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.eval(a[0], a[1])
+crate::defsubr! {
+    /// C: `Fthrow`.
+    S_THROW = "throw", min 2;
+    fn f_throw(it, tag, value) -> EvalResult {
+        Err(it.throw(tag, value))
+    }
 }
 
-/// C: `Fapply`.
-fn f_apply(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fapply(a)
+crate::defspecial! {
+    /// C: `Funwind_protect`.
+    S_UNWIND_PROTECT = "unwind-protect", min 1;
+    fn f_unwind_protect(it, args) -> EvalResult {
+        it.with_unwind(|it| {
+            it.record_unwind_forms(it.heap.cdr(args));
+            it.eval_sub(it.heap.car(args))
+        })
+    }
 }
 
-/// C: `Ffuncall`.
-fn f_funcall(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.funcall(a)
+crate::defspecial! {
+    /// C: `Fcondition_case`.
+    S_CONDITION_CASE = "condition-case", min 2;
+    fn f_condition_case(it, args) -> EvalResult {
+        let var = it.heap.car(args);
+        let rest = it.heap.cdr(args);
+        let bodyform = it.heap.car(rest);
+        let handlers = it.heap.cdr(rest);
+        it.condition_case(var, bodyform, handlers)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fhandler_bind_1`.
+    S_HANDLER_BIND_1 = "handler-bind-1", min 1;
+    fn f_handler_bind_1(it, &rest args) -> EvalResult {
+        let nargs = args.len();
+        let bodyfun = args[0];
+        if nargs.is_multiple_of(2) {
+            return Err(it.error("Trailing CONDITIONS without HANDLER in `handler-bind`"));
+        }
+        let base = it.handler_depth();
+        let mut count = 0usize;
+        // C: for (ptrdiff_t i = nargs - 2; i > 0; i -= 2) — signed.
+        let mut i = nargs as i64 - 2;
+        while i > 0 {
+            let conditions = args[i as usize];
+            let handler = args[i as usize + 1];
+            if !conditions.is_nil() {
+                let conditions = if conditions.is_cons() {
+                    conditions
+                } else {
+                    it.heap.list(&[conditions])
+                };
+                it.push_handler(HandlerKind::HandlerBind {
+                    conditions,
+                    handler,
+                    skip: count,
+                });
+                count += 1;
+            }
+            i -= 2;
+        }
+        let ret = it.call0(bodyfun);
+        it.handlers.truncate(base);
+        ret
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fsignal`.
+    S_SIGNAL = "signal", min 2;
+    fn f_signal(it, error_symbol, data) -> EvalResult {
+        Err(it.xsignal(error_symbol, data))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fcommandp`.
+    S_COMMANDP = "commandp", min 1;
+    fn f_commandp(it, function, for_call_interactively) -> EvalResult {
+        it.commandp(function, for_call_interactively)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fautoload`.
+    S_AUTOLOAD = "autoload", min 2;
+    fn f_autoload(it, function, file, docstring, interactive, typ) -> EvalResult {
+        it.check_symbol(function)?;
+        it.check_string(file)?;
+        // If function is defined and not as an autoload, don't override.
+        let cur = it.heap.symbol(function).function;
+        if !cur.is_nil() && !(cur.is_cons() && it.heap.car(cur) == Qautoload) {
+            return Ok(Qnil);
+        }
+        let def = it
+            .heap
+            .list(&[Qautoload, file, docstring, interactive, typ]);
+        it.defalias(function, def, Qnil)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fautoload_do_load`.
+    S_AUTOLOAD_DO_LOAD = "autoload-do-load", min 1;
+    fn f_autoload_do_load(it, fundef, funname, macro_only) -> EvalResult {
+        it.autoload_do_load(fundef, funname, macro_only)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Feval`.
+    S_EVAL = "eval", min 1;
+    fn f_eval(it, form, lexical) -> EvalResult {
+        it.eval(form, lexical)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fapply`.
+    S_APPLY = "apply", min 1;
+    fn f_apply(it, &rest a) -> EvalResult {
+        it.fapply(a)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Ffuncall`.
+    S_FUNCALL = "funcall", min 1;
+    fn f_funcall(it, &rest a) -> EvalResult {
+        it.funcall(a)
+    }
 }
 
 fn funcall_nil(it: &mut Interp, args: &[LispObject]) -> EvalResult {
@@ -2069,12 +2174,15 @@ fn run_hook_wrapped_funcall(it: &mut Interp, args: &[LispObject]) -> EvalResult 
     it.funcall(&a)
 }
 
-/// C: `Frun_hooks`.
-fn f_run_hooks(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    for &hook in a {
-        it.run_hook_with_args(&[hook], funcall_nil)?;
+crate::defsubr! {
+    /// C: `Frun_hooks`.
+    S_RUN_HOOKS = "run-hooks", min 0;
+    fn f_run_hooks(it, &rest a) -> EvalResult {
+        for &hook in a {
+            it.run_hook_with_args(&[hook], funcall_nil)?;
+        }
+        Ok(Qnil)
     }
-    Ok(Qnil)
 }
 
 impl Interp {
@@ -2104,59 +2212,82 @@ impl Interp {
     }
 }
 
-/// C: `Frun_hook_with_args`.
-fn f_run_hook_with_args(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.run_hook_with_args(a, funcall_nil)
-}
-
-/// C: `Frun_hook_with_args_until_success`.
-fn f_run_hook_with_args_until_success(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.run_hook_with_args(a, |it, args| it.funcall(args))
-}
-
-/// C: `Frun_hook_with_args_until_failure`.
-fn f_run_hook_with_args_until_failure(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(if it.run_hook_with_args(a, funcall_not)?.is_nil() {
-        Qt
-    } else {
-        Qnil
-    })
-}
-
-/// C: `Frun_hook_wrapped`.
-fn f_run_hook_wrapped(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.run_hook_with_args(a, run_hook_wrapped_funcall)
-}
-
-/// C: `Ffunctionp`.
-fn f_functionp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(if it.functionp(a[0]) { Qt } else { Qnil })
-}
-
-/// C: `Ffunc_arity`.
-fn f_func_arity(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.func_arity(a[0])
-}
-
-/// C: `Fspecial_variable_p`.
-fn f_special_variable_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    Ok(if it.heap.symbol(a[0]).declared_special {
-        Qt
-    } else {
-        Qnil
-    })
-}
-
-/// C: `Ffuncall_with_delayed_message` — the timer is display machinery;
-/// in batch the message would never show, so this is `funcall`.
-fn f_funcall_with_delayed_message(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (timeout, message, function) = (a[0], a[1], a[2]);
-    if !it.numberp(timeout) {
-        return Err(it.wrong_type_argument(Qnumberp, timeout));
+crate::defsubr! {
+    /// C: `Frun_hook_with_args`.
+    S_RUN_HOOK_WITH_ARGS = "run-hook-with-args", min 1;
+    fn f_run_hook_with_args(it, &rest a) -> EvalResult {
+        it.run_hook_with_args(a, funcall_nil)
     }
-    it.check_string(message)?;
-    it.funcall(&[function])
+}
+
+crate::defsubr! {
+    /// C: `Frun_hook_with_args_until_success`.
+    S_RUN_HOOK_WITH_ARGS_UNTIL_SUCCESS = "run-hook-with-args-until-success", min 1;
+    fn f_run_hook_with_args_until_success(it, &rest a) -> EvalResult {
+        it.run_hook_with_args(a, |it, args| it.funcall(args))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Frun_hook_with_args_until_failure`.
+    S_RUN_HOOK_WITH_ARGS_UNTIL_FAILURE = "run-hook-with-args-until-failure", min 1;
+    fn f_run_hook_with_args_until_failure(it, &rest a) -> EvalResult {
+        Ok(if it.run_hook_with_args(a, funcall_not)?.is_nil() {
+            Qt
+        } else {
+            Qnil
+        })
+    }
+}
+
+crate::defsubr! {
+    /// C: `Frun_hook_wrapped`.
+    S_RUN_HOOK_WRAPPED = "run-hook-wrapped", min 2;
+    fn f_run_hook_wrapped(it, &rest a) -> EvalResult {
+        it.run_hook_with_args(a, run_hook_wrapped_funcall)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Ffunctionp`.
+    S_FUNCTIONP = "functionp", min 1;
+    fn f_functionp(it, object) -> EvalResult {
+        Ok(if it.functionp(object) { Qt } else { Qnil })
+    }
+}
+
+crate::defsubr! {
+    /// C: `Ffunc_arity`.
+    S_FUNC_ARITY = "func-arity", min 1;
+    fn f_func_arity(it, function) -> EvalResult {
+        it.func_arity(function)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fspecial_variable_p`.
+    S_SPECIAL_VARIABLE_P = "special-variable-p", min 1;
+    fn f_special_variable_p(it, symbol) -> EvalResult {
+        it.check_symbol(symbol)?;
+        Ok(if it.heap.symbol(symbol).declared_special {
+            Qt
+        } else {
+            Qnil
+        })
+    }
+}
+
+crate::defsubr! {
+    /// C: `Ffuncall_with_delayed_message` — the timer is display machinery;
+    /// in batch the message would never show, so this is `funcall`.
+    S_FUNCALL_WITH_DELAYED_MESSAGE = "funcall-with-delayed-message", min 3;
+    fn f_funcall_with_delayed_message(it, timeout, message, function) -> EvalResult {
+        if !it.numberp(timeout) {
+            return Err(it.wrong_type_argument(Qnumberp, timeout));
+        }
+        it.check_string(message)?;
+        it.funcall(&[function])
+    }
 }
 
 /// C: `syms_of_eval`.
@@ -2197,81 +2328,55 @@ pub fn syms_of_eval(it: &mut Interp) {
     it.make_variable_buffer_local(Qlexical_binding)
         .expect("make lexical-binding buffer-local");
 
-    it.defspecial("or", 0, f_or);
-    it.defspecial("and", 0, f_and);
-    it.defspecial("if", 2, f_if);
-    it.defspecial("cond", 0, f_cond);
-    it.defspecial("progn", 0, f_progn);
-    it.defspecial("prog1", 1, f_prog1);
-    it.defspecial("setq", 0, f_setq);
-    it.defspecial("quote", 1, f_quote);
-    it.defspecial("function", 1, f_function);
-    it.defsubr("make-interpreted-closure", 3, 5, f_make_interpreted_closure);
-    it.defsubr("default-toplevel-value", 1, 1, f_default_toplevel_value);
-    it.defsubr(
-        "set-default-toplevel-value",
-        2,
-        2,
-        f_set_default_toplevel_value,
-    );
-    it.defspecial("defvar", 1, f_defvar);
-    it.defsubr("defvar-1", 2, 3, f_defvar_1);
-    it.defsubr("defvaralias", 2, 3, f_defvaralias);
-    it.defspecial("defconst", 2, f_defconst);
-    it.defsubr("defconst-1", 2, 3, f_defconst_1);
-    it.defsubr(
-        "internal--define-uninitialized-variable",
-        1,
-        2,
-        f_internal_define_uninitialized_variable,
-    );
-    it.defsubr(
-        "internal-make-var-non-special",
-        1,
-        1,
-        f_internal_make_var_non_special,
-    );
-    it.defspecial("let", 1, f_let);
-    it.defspecial("let*", 1, f_letx);
-    it.defspecial("while", 1, f_while);
-    it.defsubr(
-        "funcall-with-delayed-message",
-        3,
-        3,
-        f_funcall_with_delayed_message,
-    );
-    it.defsubr("macroexpand", 1, 2, f_macroexpand);
-    it.defspecial("catch", 1, f_catch);
-    it.defsubr("throw", 2, 2, f_throw);
-    it.defspecial("unwind-protect", 1, f_unwind_protect);
-    it.defspecial("condition-case", 2, f_condition_case);
-    it.defsubr("handler-bind-1", 1, MANY, f_handler_bind_1);
-    it.defsubr("signal", 2, 2, f_signal);
-    it.defsubr("commandp", 1, 2, f_commandp);
-    it.defsubr("autoload", 2, 5, f_autoload);
-    it.defsubr("autoload-do-load", 1, 3, f_autoload_do_load);
-    it.defsubr("eval", 1, 2, f_eval);
-    it.defsubr("apply", 1, MANY, f_apply);
-    it.defsubr("funcall", 1, MANY, f_funcall);
-    it.defsubr("func-arity", 1, 1, f_func_arity);
+    it.register_subrs(&[
+        S_OR,
+        S_AND,
+        S_IF,
+        S_COND,
+        S_PROGN,
+        S_PROG1,
+        S_SETQ,
+        S_QUOTE,
+        S_FUNCTION,
+        S_MAKE_INTERPRETED_CLOSURE,
+        S_DEFAULT_TOPLEVEL_VALUE,
+        S_SET_DEFAULT_TOPLEVEL_VALUE,
+        S_DEFVAR,
+        S_DEFVAR_1,
+        S_DEFVARALIAS,
+        S_DEFCONST,
+        S_DEFCONST_1,
+        S_INTERNAL_DEFINE_UNINITIALIZED_VARIABLE,
+        S_INTERNAL_MAKE_VAR_NON_SPECIAL,
+        S_LET,
+        S_LETX,
+        S_WHILE,
+        S_FUNCALL_WITH_DELAYED_MESSAGE,
+        S_MACROEXPAND,
+        S_CATCH,
+        S_THROW,
+        S_UNWIND_PROTECT,
+        S_CONDITION_CASE,
+        S_HANDLER_BIND_1,
+        S_SIGNAL,
+        S_COMMANDP,
+        S_AUTOLOAD,
+        S_AUTOLOAD_DO_LOAD,
+        S_EVAL,
+        S_APPLY,
+        S_FUNCALL,
+        S_FUNC_ARITY,
+    ]);
     // C: DEFVAR_LISP ("run-hooks", Vrun_hooks) — "the function to call to
     // run hooks", `Vrun_hooks = Qrun_hooks`; nil while dying.
     it.defvar_lisp(Qrun_hooks, Qrun_hooks);
-    it.defsubr("run-hooks", 0, MANY, f_run_hooks);
-    it.defsubr("run-hook-with-args", 1, MANY, f_run_hook_with_args);
-    it.defsubr(
-        "run-hook-with-args-until-success",
-        1,
-        MANY,
-        f_run_hook_with_args_until_success,
-    );
-    it.defsubr(
-        "run-hook-with-args-until-failure",
-        1,
-        MANY,
-        f_run_hook_with_args_until_failure,
-    );
-    it.defsubr("run-hook-wrapped", 2, MANY, f_run_hook_wrapped);
-    it.defsubr("special-variable-p", 1, 1, f_special_variable_p);
-    it.defsubr("functionp", 1, 1, f_functionp);
+    it.register_subrs(&[
+        S_RUN_HOOKS,
+        S_RUN_HOOK_WITH_ARGS,
+        S_RUN_HOOK_WITH_ARGS_UNTIL_SUCCESS,
+        S_RUN_HOOK_WITH_ARGS_UNTIL_FAILURE,
+        S_RUN_HOOK_WRAPPED,
+        S_SPECIAL_VARIABLE_P,
+        S_FUNCTIONP,
+    ]);
 }

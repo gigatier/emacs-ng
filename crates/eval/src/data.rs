@@ -1806,1105 +1806,1429 @@ fn bool_to_lisp(b: bool) -> LispObject {
     if b { Qt } else { Qnil }
 }
 
-fn f_eq(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0] == a[1]))
-}
-fn f_null(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0].is_nil()))
-}
-fn f_type_of(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(it.type_of(a[0]))
-}
-fn f_cl_type_of(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(it.cl_type_of(a[0]))
-}
-fn f_consp(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0].is_cons()))
-}
-fn f_atom(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(!a[0].is_cons()))
-}
-fn f_listp(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0].is_cons() || a[0].is_nil()))
-}
-fn f_nlistp(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(!(a[0].is_cons() || a[0].is_nil())))
-}
-fn f_symbolp(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0].is_symbol()))
-}
-/// C: `Fbare_symbol_p` (symbols with position are not modeled: every
-/// symbol is bare).
-fn f_bare_symbol_p(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0].is_symbol()))
-}
-fn f_symbol_with_pos_p(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
-}
-fn f_keywordp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.keywordp(a[0])))
-}
-fn f_vectorp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.heap.is_plain_vector(a[0])))
-}
-fn f_recordp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.heap.is_record(a[0])))
-}
-fn f_stringp(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0].is_string()))
-}
-fn f_multibyte_string_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(
-        a[0].is_string() && it.heap.string(a[0]).is_multibyte(),
-    ))
-}
-fn f_char_table_p(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
-}
-fn f_vector_or_char_table_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.heap.is_plain_vector(a[0])))
-}
-fn f_arrayp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.arrayp(a[0])))
-}
-fn f_sequencep(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(
-        a[0].is_cons() || a[0].is_nil() || it.arrayp(a[0]),
-    ))
-}
-fn f_bufferp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.heap.is_buffer(a[0])))
-}
-fn f_markerp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.heap.is_marker(a[0])))
-}
-/// C: `Flocal_variable_p`.
-fn f_local_variable_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.local_variable_p(a[0], a[1])?))
-}
-/// C: `Flocal_variable_if_set_p`.
-fn f_local_variable_if_set_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (variable, buffer) = (a[0], a[1]);
-    it.check_symbol(variable)?;
-    let mut sym = variable;
-    loop {
-        match it.heap.symbol(sym).redirect {
-            Redirect::VarAlias(alias) => sym = alias,
-            Redirect::PlainVal => return Ok(Qnil),
-            Redirect::Localized(idx) => {
-                if it.heap.blv(idx).local_if_set {
-                    return Ok(Qt);
-                }
-                return f_local_variable_p(it, &[sym, buffer]);
-            }
-            // All BUFFER_OBJFWD slots become local if they are set.
-            Redirect::Forwarded(Fwd::BufferObj { .. }) => return Ok(Qt),
-            Redirect::Forwarded(_) => return Ok(Qnil),
-        }
+crate::defsubr! {
+    S_EQ = "eq", min 2;
+    fn f_eq(_it, obj1, obj2) -> EvalResult {
+        Ok(bool_to_lisp(obj1 == obj2))
     }
 }
-/// C: `Fbuffer_local_value`, src/buffer.c.
-fn f_buffer_local_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let result = it.buffer_local_value_raw(a[0], a[1])?;
-    if result == Qunbound {
-        return Err(it.xsignal1(Qvoid_variable, a[0]));
+crate::defsubr! {
+    S_NULL = "null", min 1;
+    fn f_null(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(object.is_nil()))
     }
-    Ok(result)
 }
-/// C: `Fbuffer_local_variables`, src/buffer.c — `local_var_alist`
-/// entries (next slice) then the per-buffer slots.
-fn f_buffer_local_variables(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let buf = it.decode_buffer(a[0])?;
-    let mut result = it.buffer_lisp_local_variables(buf, false)?;
-    // C: buffer_local_variables_1 over FOR_EACH_PER_BUFFER_OBJECT_AT,
-    // which stops before `undo_list`; that one is added last.
-    let mut slots: Vec<(BufferSlot, LispObject)> = BufferSlot::ALL
-        .iter()
-        .filter(|s| **s != BufferSlot::UndoList)
-        .map(|s| (*s, Qnil))
-        .collect();
-    slots.push((BufferSlot::UndoList, Qbuffer_undo_list));
-    for (slot, forced_sym) in slots {
-        let idx = slot.local_flag();
-        let psym = it.per_buffer_symbols[slot as usize];
-        if (idx == -1 || it.per_buffer_value_p(buf, slot)) && psym.is_symbol() && !psym.is_nil() {
-            let sym = if forced_sym.is_nil() {
-                psym
-            } else {
-                forced_sym
-            };
-            let val = it.per_buffer_value(buf, slot);
-            let tem = if val == Qunbound {
-                sym
-            } else {
-                it.heap.cons(sym, val)
-            };
-            result = it.heap.cons(tem, result);
-        }
+crate::defsubr! {
+    S_TYPE_OF = "type-of", min 1;
+    fn f_type_of(it, object) -> EvalResult {
+        Ok(it.type_of(object))
     }
-    Ok(result)
 }
-fn f_subrp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.heap.subr(a[0]).is_some()))
-}
-fn f_closurep(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.heap.is_closure(a[0])))
-}
-fn f_byte_code_function_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(
-        it.heap.is_closure(a[0])
-            && it
-                .heap
-                .vector_ref(a[0], crate::eval::CLOSURE_CODE)
-                .is_string(),
-    ))
-}
-fn f_interpreted_function_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(
-        it.heap.is_closure(a[0])
-            && it
-                .heap
-                .vector_ref(a[0], crate::eval::CLOSURE_CODE)
-                .is_cons(),
-    ))
-}
-fn f_module_function_p(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
-}
-fn f_char_or_string_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.characterp(a[0]) || a[0].is_string()))
-}
-fn f_characterp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.characterp(a[0])))
-}
-fn f_integerp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.integerp(a[0])))
-}
-fn f_integer_or_marker_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.integerp(a[0]) || it.heap.is_marker(a[0])))
-}
-/// C: `Fnatnump`.
-fn f_natnump(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if let Some(n) = a[0].as_fixnum() {
-        return Ok(bool_to_lisp(n >= 0));
+crate::defsubr! {
+    S_CL_TYPE_OF = "cl-type-of", min 1;
+    fn f_cl_type_of(it, object) -> EvalResult {
+        Ok(it.cl_type_of(object))
     }
-    Ok(bool_to_lisp(
-        it.heap.bignum(a[0]).is_some_and(|b| !b.is_negative()),
-    ))
 }
-fn f_numberp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.numberp(a[0])))
-}
-fn f_number_or_marker_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.numberp(a[0]) || it.heap.is_marker(a[0])))
-}
-fn f_floatp(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(a[0].is_float()))
-}
-fn f_threadp(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
-}
-fn f_mutexp(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
-}
-fn f_condition_variable_p(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
-}
-
-fn f_car(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fcar(a[0])
-}
-fn f_car_safe(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(if a[0].is_cons() {
-        it.heap.car(a[0])
-    } else {
-        Qnil
-    })
-}
-fn f_cdr(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fcdr(a[0])
-}
-fn f_cdr_safe(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(if a[0].is_cons() {
-        it.heap.cdr(a[0])
-    } else {
-        Qnil
-    })
-}
-fn f_setcar(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_cons(a[0])?;
-    it.heap.set_car(a[0], a[1]);
-    Ok(a[1])
-}
-fn f_setcdr(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_cons(a[0])?;
-    it.heap.set_cdr(a[0], a[1]);
-    Ok(a[1])
-}
-
-fn f_boundp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.boundp(a[0])
-}
-fn f_fboundp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    Ok(bool_to_lisp(!it.heap.symbol(a[0]).function.is_nil()))
-}
-fn f_makunbound(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    if it.symbol_constant_p(a[0]) {
-        return Err(it.xsignal1(Qsetting_constant, a[0]));
+crate::defsubr! {
+    S_CONSP = "consp", min 1;
+    fn f_consp(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(object.is_cons()))
     }
-    it.set(a[0], Qunbound)?;
-    Ok(a[0])
 }
-fn f_fmakunbound(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    if a[0].is_nil() || a[0] == Qt {
-        return Err(it.xsignal1(Qsetting_constant, a[0]));
+crate::defsubr! {
+    S_ATOM = "atom", min 1;
+    fn f_atom(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(!object.is_cons()))
     }
-    it.heap.symbol_mut(a[0]).function = Qnil;
-    Ok(a[0])
 }
-fn f_symbol_function(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    Ok(it.heap.symbol(a[0]).function)
-}
-fn f_symbol_plist(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    Ok(it.heap.symbol(a[0]).plist)
-}
-fn f_symbol_name(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    Ok(it.heap.symbol(a[0]).name)
-}
-fn f_bare_symbol(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a[0].is_symbol() {
-        return Ok(a[0]);
+crate::defsubr! {
+    S_LISTP = "listp", min 1;
+    fn f_listp(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(object.is_cons() || object.is_nil()))
     }
-    let preds = it.heap.list(&[Qsymbolp, Qsymbol_with_pos_p]);
-    Err(it.xsignal2(Qwrong_type_argument, preds, a[0]))
 }
-fn f_remove_pos_from_symbol(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(a[0])
-}
-fn f_fset(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fset(a[0], a[1])
-}
-fn f_defalias(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.defalias(a[0], a[1], a[2])
-}
-fn f_setplist(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    it.heap.symbol_mut(a[0]).plist = a[1];
-    Ok(a[1])
-}
-fn f_subr_arity(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let Some(subr) = it.heap.subr(a[0]).copied() else {
-        return Err(it.wrong_type_argument(Qsubrp, a[0]));
-    };
-    Ok(it.subr_arity_of(subr))
-}
-fn f_subr_name(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let Some(subr) = it.heap.subr(a[0]).copied() else {
-        return Err(it.wrong_type_argument(Qsubrp, a[0]));
-    };
-    Ok(it.heap.make_string(subr.name))
-}
-fn f_native_comp_function_p(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
-}
-fn f_subr_native_lambda_list(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if it.heap.subr(a[0]).is_none() {
-        return Err(it.wrong_type_argument(Qsubrp, a[0]));
+crate::defsubr! {
+    S_NLISTP = "nlistp", min 1;
+    fn f_nlistp(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(!(object.is_cons() || object.is_nil())))
     }
-    Ok(Qt)
 }
-fn f_subr_type(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if it.heap.subr(a[0]).is_none() {
-        return Err(it.wrong_type_argument(Qsubrp, a[0]));
+crate::defsubr! {
+    S_SYMBOLP = "symbolp", min 1;
+    fn f_symbolp(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(object.is_symbol()))
     }
-    Ok(Qnil)
 }
-
-/// C: `Finteractive_form`.
-fn f_interactive_form(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let cmd = a[0];
-    let fun = it.indirect_function(cmd);
-    if fun.is_nil() {
-        return Ok(Qnil);
+crate::defsubr! {
+    /// C: `Fbare_symbol_p` (symbols with position are not modeled: every
+    /// symbol is bare).
+    S_BARE_SYMBOL_P = "bare-symbol-p", min 1;
+    fn f_bare_symbol_p(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(object.is_symbol()))
     }
-    // Use an `interactive-form' property if present, analogous to the
-    // function-documentation property.
-    let mut fun = cmd;
-    while fun.is_symbol() {
-        let tmp = it.fget(fun, Qinteractive_form)?;
-        if !tmp.is_nil() {
-            return Ok(tmp);
-        }
-        fun = it.heap.symbol(fun).function;
-    }
-    let mut genfun = false;
-    if it.heap.subr(fun).is_some() {
-        // No ported primitive has an interactive spec.
-    } else if it.heap.is_closure(fun) {
-        let size = it.heap.pvsize(fun).unwrap_or(0);
-        if size > crate::eval::CLOSURE_INTERACTIVE {
-            let form = it.heap.vector_ref(fun, crate::eval::CLOSURE_INTERACTIVE);
-            // The vector form is the new form, where the first element is
-            // the interactive spec, and the second is the command modes.
-            let spec = if it.heap.is_plain_vector(form) {
-                it.heap.vector_ref(form, 0)
-            } else {
-                form
-            };
-            return Ok(it.heap.list(&[Qinteractive, spec]));
-        } else if size > crate::eval::CLOSURE_DOC_STRING {
-            let doc = it.heap.vector_ref(fun, crate::eval::CLOSURE_DOC_STRING);
-            genfun = !(doc.is_nil() || it.valid_docstring_p(doc));
-        }
-    } else if fun.is_cons() && it.heap.car(fun) == Qautoload {
-        let loaded = it.autoload_do_load(fun, cmd, Qnil)?;
-        return f_interactive_form(it, &[loaded]);
-    } else if fun.is_cons() {
-        let funcar = it.heap.car(fun);
-        if funcar == Qlambda {
-            let form = it.fcdr(it.heap.cdr(fun))?;
-            let spec = it.fassq(Qinteractive, form)?;
-            let specd = it.fcdr(spec)?;
-            if it.fcdr(specd)?.is_nil() {
-                return Ok(spec);
-            } else {
-                let s = it.fcar(specd)?;
-                return Ok(it.heap.list(&[Qinteractive, s]));
-            }
-        }
-    }
-    if genfun && !it.heap.symbol(Qoclosure_interactive_form).function.is_nil() {
-        return it.call1(Qoclosure_interactive_form, fun);
-    }
-    Ok(Qnil)
 }
-
-/// C: `Fcommand_modes`.
-fn f_command_modes(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let command = a[0];
-    let fun = it.indirect_function(command);
-    if fun.is_nil() {
-        return Ok(Qnil);
-    }
-    let mut fun = command;
-    while fun.is_symbol() {
-        let modes = it.fget(fun, Qcommand_modes)?;
-        if !modes.is_nil() {
-            return Ok(modes);
-        }
-        fun = it.heap.symbol(fun).function;
-    }
-    if it.heap.subr(fun).is_some() {
-        return Ok(Qnil);
-    } else if it.heap.is_closure(fun) {
-        if it.heap.pvsize(fun).unwrap_or(0) <= crate::eval::CLOSURE_INTERACTIVE {
-            return Ok(Qnil);
-        }
-        let form = it.heap.vector_ref(fun, crate::eval::CLOSURE_INTERACTIVE);
-        return Ok(if it.heap.is_plain_vector(form) {
-            it.heap.vector_ref(form, 1)
-        } else {
-            Qnil
-        });
-    } else if fun.is_cons() && it.heap.car(fun) == Qautoload {
-        let modes = it.fnth(3, fun)?;
-        return Ok(if modes.is_cons() { modes } else { Qnil });
-    } else if fun.is_cons() && it.heap.car(fun) == Qlambda {
-        let form = it.fcdr(it.heap.cdr(fun))?;
-        let spec = it.fassq(Qinteractive, form)?;
-        let d = it.fcdr(spec)?;
-        return it.fcdr(d);
-    }
-    Ok(Qnil)
-}
-
-fn f_indirect_variable(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(it.indirect_variable(a[0]))
-}
-fn f_symbol_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.symbol_value(a[0])
-}
-fn f_set(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.set(a[0], a[1])
-}
-fn f_add_variable_watcher(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let symbol = it.indirect_variable(a[0]);
-    it.check_symbol(symbol)?;
-    it.set_symbol_trapped_write(symbol, TrappedWrite::Trapped)?;
-    // C: map_obarray (Vobarray, harmonize_variable_watchers, symbol) —
-    // propagate the trap to every alias of SYMBOL.
-    let oa = it.heap.initial_obarray();
-    for s in it.heap.obarray_symbols(oa) {
-        if s != symbol && it.indirect_variable(s) == symbol {
-            it.set_symbol_trapped_write(s, TrappedWrite::Trapped)?;
-        }
-    }
-    let watchers = it.fget(symbol, Qwatchers)?;
-    if it.fmember(a[1], watchers)?.is_nil() {
-        let new = it.heap.cons(a[1], watchers);
-        it.fput(symbol, Qwatchers, new)?;
-    }
-    Ok(Qnil)
-}
-fn f_remove_variable_watcher(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let symbol = it.indirect_variable(a[0]);
-    let watchers = it.fget(symbol, Qwatchers)?;
-    let watchers = it.fdelete(a[1], watchers)?;
-    if watchers.is_nil() {
-        it.set_symbol_trapped_write(symbol, TrappedWrite::Untrapped)?;
-        let oa = it.heap.initial_obarray();
-        for s in it.heap.obarray_symbols(oa) {
-            if s != symbol && it.indirect_variable(s) == symbol {
-                it.set_symbol_trapped_write(s, TrappedWrite::Untrapped)?;
-            }
-        }
-    }
-    it.fput(symbol, Qwatchers, watchers)?;
-    Ok(Qnil)
-}
-fn f_get_variable_watchers(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a[0].is_symbol() && it.heap.symbol(a[0]).trapped_write == TrappedWrite::Trapped {
-        let s = it.indirect_variable(a[0]);
-        it.fget(s, Qwatchers)
-    } else {
+crate::defsubr! {
+    S_SYMBOL_WITH_POS_P = "symbol-with-pos-p", min 1;
+    fn f_symbol_with_pos_p(_it, _object) -> EvalResult {
         Ok(Qnil)
     }
 }
-fn f_default_boundp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.default_boundp(a[0])
+crate::defsubr! {
+    S_KEYWORDP = "keywordp", min 1;
+    fn f_keywordp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.keywordp(object)))
+    }
 }
-fn f_default_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.default_value(a[0])
+crate::defsubr! {
+    S_VECTORP = "vectorp", min 1;
+    fn f_vectorp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.heap.is_plain_vector(object)))
+    }
 }
-fn f_set_default(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.set_default(a[0], a[1])
+crate::defsubr! {
+    S_RECORDP = "recordp", min 1;
+    fn f_recordp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.heap.is_record(object)))
+    }
 }
-/// C: `Fvariable_binding_locus`.
-fn f_variable_binding_locus(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let variable = a[0];
-    it.check_symbol(variable)?;
-    // Make sure the current binding is actually swapped in.
-    it.find_symbol_value(variable)?;
-    let mut sym = variable;
-    loop {
-        match it.heap.symbol(sym).redirect {
-            Redirect::VarAlias(alias) => sym = alias,
-            Redirect::PlainVal => return Ok(Qnil),
-            Redirect::Forwarded(fwd) => {
-                if !matches!(fwd, Fwd::BufferObj { .. }) {
-                    return Ok(Qnil);
+crate::defsubr! {
+    S_STRINGP = "stringp", min 1;
+    fn f_stringp(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(object.is_string()))
+    }
+}
+crate::defsubr! {
+    S_MULTIBYTE_STRING_P = "multibyte-string-p", min 1;
+    fn f_multibyte_string_p(it, object) -> EvalResult {
+        Ok(bool_to_lisp(
+            object.is_string() && it.heap.string(object).is_multibyte(),
+        ))
+    }
+}
+crate::defsubr! {
+    S_CHAR_TABLE_P = "char-table-p", min 1;
+    fn f_char_table_p(_it, _object) -> EvalResult {
+        Ok(Qnil)
+    }
+}
+crate::defsubr! {
+    S_VECTOR_OR_CHAR_TABLE_P = "vector-or-char-table-p", min 1;
+    fn f_vector_or_char_table_p(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.heap.is_plain_vector(object)))
+    }
+}
+crate::defsubr! {
+    S_ARRAYP = "arrayp", min 1;
+    fn f_arrayp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.arrayp(object)))
+    }
+}
+crate::defsubr! {
+    S_SEQUENCEP = "sequencep", min 1;
+    fn f_sequencep(it, object) -> EvalResult {
+        Ok(bool_to_lisp(
+            object.is_cons() || object.is_nil() || it.arrayp(object),
+        ))
+    }
+}
+crate::defsubr! {
+    S_BUFFERP = "bufferp", min 1;
+    fn f_bufferp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.heap.is_buffer(object)))
+    }
+}
+crate::defsubr! {
+    S_MARKERP = "markerp", min 1;
+    fn f_markerp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.heap.is_marker(object)))
+    }
+}
+crate::defsubr! {
+    /// C: `Flocal_variable_p`.
+    S_LOCAL_VARIABLE_P = "local-variable-p", min 1;
+    fn f_local_variable_p(it, variable, buffer) -> EvalResult {
+        Ok(bool_to_lisp(it.local_variable_p(variable, buffer)?))
+    }
+}
+crate::defsubr! {
+    /// C: `Flocal_variable_if_set_p`.
+    S_LOCAL_VARIABLE_IF_SET_P = "local-variable-if-set-p", min 1;
+    fn f_local_variable_if_set_p(it, variable, buffer) -> EvalResult {
+        it.check_symbol(variable)?;
+        let mut sym = variable;
+        loop {
+            match it.heap.symbol(sym).redirect {
+                Redirect::VarAlias(alias) => sym = alias,
+                Redirect::PlainVal => return Ok(Qnil),
+                Redirect::Localized(idx) => {
+                    if it.heap.blv(idx).local_if_set {
+                        return Ok(Qt);
+                    }
+                    return f_local_variable_p(it, &[sym, buffer]);
                 }
-                return Ok(if it.local_variable_p(variable, Qnil)? {
-                    it.current_buffer
+                // All BUFFER_OBJFWD slots become local if they are set.
+                Redirect::Forwarded(Fwd::BufferObj { .. }) => return Ok(Qt),
+                Redirect::Forwarded(_) => return Ok(Qnil),
+            }
+        }
+    }
+}
+crate::defsubr! {
+    /// C: `Fbuffer_local_value`, src/buffer.c.
+    S_BUFFER_LOCAL_VALUE = "buffer-local-value", min 2;
+    fn f_buffer_local_value(it, variable, buffer) -> EvalResult {
+        let result = it.buffer_local_value_raw(variable, buffer)?;
+        if result == Qunbound {
+            return Err(it.xsignal1(Qvoid_variable, variable));
+        }
+        Ok(result)
+    }
+}
+crate::defsubr! {
+    /// C: `Fbuffer_local_variables`, src/buffer.c — `local_var_alist`
+    /// entries (next slice) then the per-buffer slots.
+    S_BUFFER_LOCAL_VARIABLES = "buffer-local-variables", min 0;
+    fn f_buffer_local_variables(it, buffer) -> EvalResult {
+        let buf = it.decode_buffer(buffer)?;
+        let mut result = it.buffer_lisp_local_variables(buf, false)?;
+        // C: buffer_local_variables_1 over FOR_EACH_PER_BUFFER_OBJECT_AT,
+        // which stops before `undo_list`; that one is added last.
+        let mut slots: Vec<(BufferSlot, LispObject)> = BufferSlot::ALL
+            .iter()
+            .filter(|s| **s != BufferSlot::UndoList)
+            .map(|s| (*s, Qnil))
+            .collect();
+        slots.push((BufferSlot::UndoList, Qbuffer_undo_list));
+        for (slot, forced_sym) in slots {
+            let idx = slot.local_flag();
+            let psym = it.per_buffer_symbols[slot as usize];
+            if (idx == -1 || it.per_buffer_value_p(buf, slot)) && psym.is_symbol() && !psym.is_nil() {
+                let sym = if forced_sym.is_nil() {
+                    psym
                 } else {
-                    Qnil
-                });
+                    forced_sym
+                };
+                let val = it.per_buffer_value(buf, slot);
+                let tem = if val == Qunbound {
+                    sym
+                } else {
+                    it.heap.cons(sym, val)
+                };
+                result = it.heap.cons(tem, result);
             }
-            Redirect::Localized(idx) => {
-                // For a local variable, record both the symbol and which
-                // buffer's or frame's value we are saving.
-                if it.local_variable_p(variable, Qnil)? {
-                    return Ok(it.current_buffer);
+        }
+        Ok(result)
+    }
+}
+crate::defsubr! {
+    S_SUBRP = "subrp", min 1;
+    fn f_subrp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.heap.subr(object).is_some()))
+    }
+}
+crate::defsubr! {
+    S_CLOSUREP = "closurep", min 1;
+    fn f_closurep(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.heap.is_closure(object)))
+    }
+}
+crate::defsubr! {
+    S_BYTE_CODE_FUNCTION_P = "byte-code-function-p", min 1;
+    fn f_byte_code_function_p(it, object) -> EvalResult {
+        Ok(bool_to_lisp(
+            it.heap.is_closure(object)
+                && it
+                    .heap
+                    .vector_ref(object, crate::eval::CLOSURE_CODE)
+                    .is_string(),
+        ))
+    }
+}
+crate::defsubr! {
+    S_INTERPRETED_FUNCTION_P = "interpreted-function-p", min 1;
+    fn f_interpreted_function_p(it, object) -> EvalResult {
+        Ok(bool_to_lisp(
+            it.heap.is_closure(object)
+                && it
+                    .heap
+                    .vector_ref(object, crate::eval::CLOSURE_CODE)
+                    .is_cons(),
+        ))
+    }
+}
+crate::defsubr! {
+    S_MODULE_FUNCTION_P = "module-function-p", min 1;
+    fn f_module_function_p(_it, _object) -> EvalResult {
+        Ok(Qnil)
+    }
+}
+crate::defsubr! {
+    S_CHAR_OR_STRING_P = "char-or-string-p", min 1;
+    fn f_char_or_string_p(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.characterp(object) || object.is_string()))
+    }
+}
+crate::defsubr! {
+    S_CHARACTERP = "characterp", min 1;
+    fn f_characterp(it, object, _ignore) -> EvalResult {
+        Ok(bool_to_lisp(it.characterp(object)))
+    }
+}
+crate::defsubr! {
+    S_INTEGERP = "integerp", min 1;
+    fn f_integerp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.integerp(object)))
+    }
+}
+crate::defsubr! {
+    S_INTEGER_OR_MARKER_P = "integer-or-marker-p", min 1;
+    fn f_integer_or_marker_p(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.integerp(object) || it.heap.is_marker(object)))
+    }
+}
+crate::defsubr! {
+    /// C: `Fnatnump`.
+    S_NATNUMP = "natnump", min 1;
+    fn f_natnump(it, object) -> EvalResult {
+        if let Some(n) = object.as_fixnum() {
+            return Ok(bool_to_lisp(n >= 0));
+        }
+        Ok(bool_to_lisp(
+            it.heap.bignum(object).is_some_and(|b| !b.is_negative()),
+        ))
+    }
+}
+crate::defsubr! {
+    S_NUMBERP = "numberp", min 1;
+    fn f_numberp(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.numberp(object)))
+    }
+}
+crate::defsubr! {
+    S_NUMBER_OR_MARKER_P = "number-or-marker-p", min 1;
+    fn f_number_or_marker_p(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.numberp(object) || it.heap.is_marker(object)))
+    }
+}
+crate::defsubr! {
+    S_FLOATP = "floatp", min 1;
+    fn f_floatp(_it, object) -> EvalResult {
+        Ok(bool_to_lisp(object.is_float()))
+    }
+}
+crate::defsubr! {
+    S_THREADP = "threadp", min 1;
+    fn f_threadp(_it, _object) -> EvalResult {
+        Ok(Qnil)
+    }
+}
+crate::defsubr! {
+    S_MUTEXP = "mutexp", min 1;
+    fn f_mutexp(_it, _object) -> EvalResult {
+        Ok(Qnil)
+    }
+}
+crate::defsubr! {
+    S_CONDITION_VARIABLE_P = "condition-variable-p", min 1;
+    fn f_condition_variable_p(_it, _object) -> EvalResult {
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    S_CAR = "car", min 1;
+    fn f_car(it, list) -> EvalResult {
+        it.fcar(list)
+    }
+}
+crate::defsubr! {
+    S_CAR_SAFE = "car-safe", min 1;
+    fn f_car_safe(it, object) -> EvalResult {
+        Ok(if object.is_cons() {
+            it.heap.car(object)
+        } else {
+            Qnil
+        })
+    }
+}
+crate::defsubr! {
+    S_CDR = "cdr", min 1;
+    fn f_cdr(it, list) -> EvalResult {
+        it.fcdr(list)
+    }
+}
+crate::defsubr! {
+    S_CDR_SAFE = "cdr-safe", min 1;
+    fn f_cdr_safe(it, object) -> EvalResult {
+        Ok(if object.is_cons() {
+            it.heap.cdr(object)
+        } else {
+            Qnil
+        })
+    }
+}
+crate::defsubr! {
+    S_SETCAR = "setcar", min 2;
+    fn f_setcar(it, cell, newcar) -> EvalResult {
+        it.check_cons(cell)?;
+        it.heap.set_car(cell, newcar);
+        Ok(newcar)
+    }
+}
+crate::defsubr! {
+    S_SETCDR = "setcdr", min 2;
+    fn f_setcdr(it, cell, newcdr) -> EvalResult {
+        it.check_cons(cell)?;
+        it.heap.set_cdr(cell, newcdr);
+        Ok(newcdr)
+    }
+}
+
+crate::defsubr! {
+    S_BOUNDP = "boundp", min 1;
+    fn f_boundp(it, symbol) -> EvalResult {
+        it.boundp(symbol)
+    }
+}
+crate::defsubr! {
+    S_FBOUNDP = "fboundp", min 1;
+    fn f_fboundp(it, symbol) -> EvalResult {
+        it.check_symbol(symbol)?;
+        Ok(bool_to_lisp(!it.heap.symbol(symbol).function.is_nil()))
+    }
+}
+crate::defsubr! {
+    S_MAKUNBOUND = "makunbound", min 1;
+    fn f_makunbound(it, symbol) -> EvalResult {
+        it.check_symbol(symbol)?;
+        if it.symbol_constant_p(symbol) {
+            return Err(it.xsignal1(Qsetting_constant, symbol));
+        }
+        it.set(symbol, Qunbound)?;
+        Ok(symbol)
+    }
+}
+crate::defsubr! {
+    S_FMAKUNBOUND = "fmakunbound", min 1;
+    fn f_fmakunbound(it, symbol) -> EvalResult {
+        it.check_symbol(symbol)?;
+        if symbol.is_nil() || symbol == Qt {
+            return Err(it.xsignal1(Qsetting_constant, symbol));
+        }
+        it.heap.symbol_mut(symbol).function = Qnil;
+        Ok(symbol)
+    }
+}
+crate::defsubr! {
+    S_SYMBOL_FUNCTION = "symbol-function", min 1;
+    fn f_symbol_function(it, symbol) -> EvalResult {
+        it.check_symbol(symbol)?;
+        Ok(it.heap.symbol(symbol).function)
+    }
+}
+crate::defsubr! {
+    S_SYMBOL_PLIST = "symbol-plist", min 1;
+    fn f_symbol_plist(it, symbol) -> EvalResult {
+        it.check_symbol(symbol)?;
+        Ok(it.heap.symbol(symbol).plist)
+    }
+}
+crate::defsubr! {
+    S_SYMBOL_NAME = "symbol-name", min 1;
+    fn f_symbol_name(it, symbol) -> EvalResult {
+        it.check_symbol(symbol)?;
+        Ok(it.heap.symbol(symbol).name)
+    }
+}
+crate::defsubr! {
+    S_BARE_SYMBOL = "bare-symbol", min 1;
+    fn f_bare_symbol(it, sym) -> EvalResult {
+        if sym.is_symbol() {
+            return Ok(sym);
+        }
+        let preds = it.heap.list(&[Qsymbolp, Qsymbol_with_pos_p]);
+        Err(it.xsignal2(Qwrong_type_argument, preds, sym))
+    }
+}
+crate::defsubr! {
+    S_REMOVE_POS_FROM_SYMBOL = "remove-pos-from-symbol", min 1;
+    fn f_remove_pos_from_symbol(_it, arg) -> EvalResult {
+        Ok(arg)
+    }
+}
+crate::defsubr! {
+    S_FSET = "fset", min 2;
+    fn f_fset(it, symbol, definition) -> EvalResult {
+        it.fset(symbol, definition)
+    }
+}
+crate::defsubr! {
+    S_DEFALIAS = "defalias", min 2;
+    fn f_defalias(it, symbol, definition, docstring) -> EvalResult {
+        it.defalias(symbol, definition, docstring)
+    }
+}
+crate::defsubr! {
+    S_SETPLIST = "setplist", min 2;
+    fn f_setplist(it, symbol, newplist) -> EvalResult {
+        it.check_symbol(symbol)?;
+        it.heap.symbol_mut(symbol).plist = newplist;
+        Ok(newplist)
+    }
+}
+crate::defsubr! {
+    S_SUBR_ARITY = "subr-arity", min 1;
+    fn f_subr_arity(it, arg0) -> EvalResult {
+        let Some(subr) = it.heap.subr(arg0).copied() else {
+            return Err(it.wrong_type_argument(Qsubrp, arg0));
+        };
+        Ok(it.subr_arity_of(subr))
+    }
+}
+crate::defsubr! {
+    S_SUBR_NAME = "subr-name", min 1;
+    fn f_subr_name(it, arg0) -> EvalResult {
+        let Some(subr) = it.heap.subr(arg0).copied() else {
+            return Err(it.wrong_type_argument(Qsubrp, arg0));
+        };
+        Ok(it.heap.make_string(subr.name))
+    }
+}
+crate::defsubr! {
+    S_NATIVE_COMP_FUNCTION_P = "native-comp-function-p", min 1;
+    fn f_native_comp_function_p(_it, _object) -> EvalResult {
+        Ok(Qnil)
+    }
+}
+crate::defsubr! {
+    S_SUBR_NATIVE_LAMBDA_LIST = "subr-native-lambda-list", min 1;
+    fn f_subr_native_lambda_list(it, subr) -> EvalResult {
+        if it.heap.subr(subr).is_none() {
+            return Err(it.wrong_type_argument(Qsubrp, subr));
+        }
+        Ok(Qt)
+    }
+}
+crate::defsubr! {
+    S_SUBR_TYPE = "subr-type", min 1;
+    fn f_subr_type(it, subr) -> EvalResult {
+        if it.heap.subr(subr).is_none() {
+            return Err(it.wrong_type_argument(Qsubrp, subr));
+        }
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Finteractive_form`.
+    S_INTERACTIVE_FORM = "interactive-form", min 1;
+    fn f_interactive_form(it, cmd) -> EvalResult {
+        let fun = it.indirect_function(cmd);
+        if fun.is_nil() {
+            return Ok(Qnil);
+        }
+        // Use an `interactive-form' property if present, analogous to the
+        // function-documentation property.
+        let mut fun = cmd;
+        while fun.is_symbol() {
+            let tmp = it.fget(fun, Qinteractive_form)?;
+            if !tmp.is_nil() {
+                return Ok(tmp);
+            }
+            fun = it.heap.symbol(fun).function;
+        }
+        let mut genfun = false;
+        if it.heap.subr(fun).is_some() {
+            // No ported primitive has an interactive spec.
+        } else if it.heap.is_closure(fun) {
+            let size = it.heap.pvsize(fun).unwrap_or(0);
+            if size > crate::eval::CLOSURE_INTERACTIVE {
+                let form = it.heap.vector_ref(fun, crate::eval::CLOSURE_INTERACTIVE);
+                // The vector form is the new form, where the first element is
+                // the interactive spec, and the second is the command modes.
+                let spec = if it.heap.is_plain_vector(form) {
+                    it.heap.vector_ref(form, 0)
+                } else {
+                    form
+                };
+                return Ok(it.heap.list(&[Qinteractive, spec]));
+            } else if size > crate::eval::CLOSURE_DOC_STRING {
+                let doc = it.heap.vector_ref(fun, crate::eval::CLOSURE_DOC_STRING);
+                genfun = !(doc.is_nil() || it.valid_docstring_p(doc));
+            }
+        } else if fun.is_cons() && it.heap.car(fun) == Qautoload {
+            let loaded = it.autoload_do_load(fun, cmd, Qnil)?;
+            return f_interactive_form(it, &[loaded]);
+        } else if fun.is_cons() {
+            let funcar = it.heap.car(fun);
+            if funcar == Qlambda {
+                let form = it.fcdr(it.heap.cdr(fun))?;
+                let spec = it.fassq(Qinteractive, form)?;
+                let specd = it.fcdr(spec)?;
+                if it.fcdr(specd)?.is_nil() {
+                    return Ok(spec);
+                } else {
+                    let s = it.fcar(specd)?;
+                    return Ok(it.heap.list(&[Qinteractive, s]));
                 }
-                let blv = *it.heap.blv(idx);
-                return Ok(if blv.found { blv.where_ } else { Qnil });
+            }
+        }
+        if genfun && !it.heap.symbol(Qoclosure_interactive_form).function.is_nil() {
+            return it.call1(Qoclosure_interactive_form, fun);
+        }
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fcommand_modes`.
+    S_COMMAND_MODES = "command-modes", min 1;
+    fn f_command_modes(it, command) -> EvalResult {
+        let fun = it.indirect_function(command);
+        if fun.is_nil() {
+            return Ok(Qnil);
+        }
+        let mut fun = command;
+        while fun.is_symbol() {
+            let modes = it.fget(fun, Qcommand_modes)?;
+            if !modes.is_nil() {
+                return Ok(modes);
+            }
+            fun = it.heap.symbol(fun).function;
+        }
+        if it.heap.subr(fun).is_some() {
+            return Ok(Qnil);
+        } else if it.heap.is_closure(fun) {
+            if it.heap.pvsize(fun).unwrap_or(0) <= crate::eval::CLOSURE_INTERACTIVE {
+                return Ok(Qnil);
+            }
+            let form = it.heap.vector_ref(fun, crate::eval::CLOSURE_INTERACTIVE);
+            return Ok(if it.heap.is_plain_vector(form) {
+                it.heap.vector_ref(form, 1)
+            } else {
+                Qnil
+            });
+        } else if fun.is_cons() && it.heap.car(fun) == Qautoload {
+            let modes = it.fnth(3, fun)?;
+            return Ok(if modes.is_cons() { modes } else { Qnil });
+        } else if fun.is_cons() && it.heap.car(fun) == Qlambda {
+            let form = it.fcdr(it.heap.cdr(fun))?;
+            let spec = it.fassq(Qinteractive, form)?;
+            let d = it.fcdr(spec)?;
+            return it.fcdr(d);
+        }
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    S_INDIRECT_VARIABLE = "indirect-variable", min 1;
+    fn f_indirect_variable(it, object) -> EvalResult {
+        Ok(it.indirect_variable(object))
+    }
+}
+crate::defsubr! {
+    S_SYMBOL_VALUE = "symbol-value", min 1;
+    fn f_symbol_value(it, symbol) -> EvalResult {
+        it.symbol_value(symbol)
+    }
+}
+crate::defsubr! {
+    S_SET = "set", min 2;
+    fn f_set(it, symbol, newval) -> EvalResult {
+        it.set(symbol, newval)
+    }
+}
+crate::defsubr! {
+    S_ADD_VARIABLE_WATCHER = "add-variable-watcher", min 2;
+    fn f_add_variable_watcher(it, arg0, watch_function) -> EvalResult {
+        let symbol = it.indirect_variable(arg0);
+        it.check_symbol(symbol)?;
+        it.set_symbol_trapped_write(symbol, TrappedWrite::Trapped)?;
+        // C: map_obarray (Vobarray, harmonize_variable_watchers, symbol) —
+        // propagate the trap to every alias of SYMBOL.
+        let oa = it.heap.initial_obarray();
+        for s in it.heap.obarray_symbols(oa) {
+            if s != symbol && it.indirect_variable(s) == symbol {
+                it.set_symbol_trapped_write(s, TrappedWrite::Trapped)?;
+            }
+        }
+        let watchers = it.fget(symbol, Qwatchers)?;
+        if it.fmember(watch_function, watchers)?.is_nil() {
+            let new = it.heap.cons(watch_function, watchers);
+            it.fput(symbol, Qwatchers, new)?;
+        }
+        Ok(Qnil)
+    }
+}
+crate::defsubr! {
+    S_REMOVE_VARIABLE_WATCHER = "remove-variable-watcher", min 2;
+    fn f_remove_variable_watcher(it, arg0, watch_function) -> EvalResult {
+        let symbol = it.indirect_variable(arg0);
+        let watchers = it.fget(symbol, Qwatchers)?;
+        let watchers = it.fdelete(watch_function, watchers)?;
+        if watchers.is_nil() {
+            it.set_symbol_trapped_write(symbol, TrappedWrite::Untrapped)?;
+            let oa = it.heap.initial_obarray();
+            for s in it.heap.obarray_symbols(oa) {
+                if s != symbol && it.indirect_variable(s) == symbol {
+                    it.set_symbol_trapped_write(s, TrappedWrite::Untrapped)?;
+                }
+            }
+        }
+        it.fput(symbol, Qwatchers, watchers)?;
+        Ok(Qnil)
+    }
+}
+crate::defsubr! {
+    S_GET_VARIABLE_WATCHERS = "get-variable-watchers", min 1;
+    fn f_get_variable_watchers(it, symbol) -> EvalResult {
+        if symbol.is_symbol() && it.heap.symbol(symbol).trapped_write == TrappedWrite::Trapped {
+            let s = it.indirect_variable(symbol);
+            it.fget(s, Qwatchers)
+        } else {
+            Ok(Qnil)
+        }
+    }
+}
+crate::defsubr! {
+    S_DEFAULT_BOUNDP = "default-boundp", min 1;
+    fn f_default_boundp(it, symbol) -> EvalResult {
+        it.default_boundp(symbol)
+    }
+}
+crate::defsubr! {
+    S_DEFAULT_VALUE = "default-value", min 1;
+    fn f_default_value(it, symbol) -> EvalResult {
+        it.default_value(symbol)
+    }
+}
+crate::defsubr! {
+    S_SET_DEFAULT = "set-default", min 2;
+    fn f_set_default(it, symbol, value) -> EvalResult {
+        it.set_default(symbol, value)
+    }
+}
+crate::defsubr! {
+    /// C: `Fvariable_binding_locus`.
+    S_VARIABLE_BINDING_LOCUS = "variable-binding-locus", min 1;
+    fn f_variable_binding_locus(it, variable) -> EvalResult {
+        it.check_symbol(variable)?;
+        // Make sure the current binding is actually swapped in.
+        it.find_symbol_value(variable)?;
+        let mut sym = variable;
+        loop {
+            match it.heap.symbol(sym).redirect {
+                Redirect::VarAlias(alias) => sym = alias,
+                Redirect::PlainVal => return Ok(Qnil),
+                Redirect::Forwarded(fwd) => {
+                    if !matches!(fwd, Fwd::BufferObj { .. }) {
+                        return Ok(Qnil);
+                    }
+                    return Ok(if it.local_variable_p(variable, Qnil)? {
+                        it.current_buffer
+                    } else {
+                        Qnil
+                    });
+                }
+                Redirect::Localized(idx) => {
+                    // For a local variable, record both the symbol and which
+                    // buffer's or frame's value we are saving.
+                    if it.local_variable_p(variable, Qnil)? {
+                        return Ok(it.current_buffer);
+                    }
+                    let blv = *it.heap.blv(idx);
+                    return Ok(if blv.found { blv.where_ } else { Qnil });
+                }
             }
         }
     }
 }
 
-/// C: `Fmake_variable_buffer_local`.
-fn f_make_variable_buffer_local(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.make_variable_buffer_local(a[0])
+crate::defsubr! {
+    /// C: `Fmake_variable_buffer_local`.
+    S_MAKE_VARIABLE_BUFFER_LOCAL = "make-variable-buffer-local", min 1;
+    fn f_make_variable_buffer_local(it, variable) -> EvalResult {
+        it.make_variable_buffer_local(variable)
+    }
 }
 
-/// C: `Fmake_local_variable`.
-fn f_make_local_variable(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let variable = a[0];
-    it.check_symbol(variable)?;
-    let mut sym = variable;
-    let mut blv: Option<BlvIdx> = None;
-    let mut forwarded: Option<Fwd> = None;
-    let mut value = Qnil;
-    loop {
-        match it.heap.symbol(sym).redirect {
-            Redirect::VarAlias(alias) => sym = alias,
-            Redirect::PlainVal => {
-                value = it.heap.symbol(sym).value;
-                break;
-            }
-            Redirect::Localized(idx) => {
-                blv = Some(idx);
-                break;
-            }
-            Redirect::Forwarded(fwd) => {
-                forwarded = Some(fwd);
-                break;
-            }
-        }
-    }
-    if it.heap.symbol(sym).trapped_write == TrappedWrite::NoWrite {
-        return Err(it.xsignal1(Qsetting_constant, variable));
-    }
-    let idx = match blv {
-        Some(idx) => idx,
-        None => {
-            if let Some(Fwd::BufferObj { slot, .. }) = forwarded {
-                let cb = it.current_buffer;
-                if slot.local_flag() > 0 {
-                    // If idx < 0, it's always buffer local, like `mode-name`.
-                    it.set_per_buffer_value_p(cb, slot, true);
+crate::defsubr! {
+    /// C: `Fmake_local_variable`.
+    S_MAKE_LOCAL_VARIABLE = "make-local-variable", min 1;
+    fn f_make_local_variable(it, variable) -> EvalResult {
+        it.check_symbol(variable)?;
+        let mut sym = variable;
+        let mut blv: Option<BlvIdx> = None;
+        let mut forwarded: Option<Fwd> = None;
+        let mut value = Qnil;
+        loop {
+            match it.heap.symbol(sym).redirect {
+                Redirect::VarAlias(alias) => sym = alias,
+                Redirect::PlainVal => {
+                    value = it.heap.symbol(sym).value;
+                    break;
                 }
-                return Ok(variable);
+                Redirect::Localized(idx) => {
+                    blv = Some(idx);
+                    break;
+                }
+                Redirect::Forwarded(fwd) => {
+                    forwarded = Some(fwd);
+                    break;
+                }
             }
-            let init = match forwarded {
-                Some(_) => it.heap.simple_fwd_value(sym),
-                None => value,
-            };
-            let idx = it.heap.make_blv(sym, forwarded, init);
-            it.heap.symbol_mut(sym).redirect = Redirect::Localized(idx);
-            idx
         }
-    };
-    // Make sure this buffer has its own value of symbol.
-    let variable = sym; // Update in case of aliasing.
-    let cb = it.current_buffer;
-    let alist = it
-        .heap
-        .buffer(cb)
-        .map(|b| b.bvar(BufferSlot::LocalVarAlist))
-        .unwrap_or(Qnil);
-    let tem = it.assq_no_quit(variable, alist);
-    if tem.is_nil() {
-        if it.let_shadows_buffer_binding_p(sym) {
-            let fmt = it
-                .heap
-                .make_string("Making %s buffer-local while locally let-bound!");
-            let name = it.heap.symbol(variable).name;
-            let message = it.heap.intern("message");
-            it.call2(message, fmt, name)?;
+        if it.heap.symbol(sym).trapped_write == TrappedWrite::NoWrite {
+            return Err(it.xsignal1(Qsetting_constant, variable));
         }
-        let blv = *it.heap.blv(idx);
-        if it.heap.is_buffer(blv.where_) && blv.where_ == cb {
-            // Make sure the current value is permanently recorded, if it's
-            // the default value.
+        let idx = match blv {
+            Some(idx) => idx,
+            None => {
+                if let Some(Fwd::BufferObj { slot, .. }) = forwarded {
+                    let cb = it.current_buffer;
+                    if slot.local_flag() > 0 {
+                        // If idx < 0, it's always buffer local, like `mode-name`.
+                        it.set_per_buffer_value_p(cb, slot, true);
+                    }
+                    return Ok(variable);
+                }
+                let init = match forwarded {
+                    Some(_) => it.heap.simple_fwd_value(sym),
+                    None => value,
+                };
+                let idx = it.heap.make_blv(sym, forwarded, init);
+                it.heap.symbol_mut(sym).redirect = Redirect::Localized(idx);
+                idx
+            }
+        };
+        // Make sure this buffer has its own value of symbol.
+        let variable = sym; // Update in case of aliasing.
+        let cb = it.current_buffer;
+        let alist = it
+            .heap
+            .buffer(cb)
+            .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+            .unwrap_or(Qnil);
+        let tem = it.assq_no_quit(variable, alist);
+        if tem.is_nil() {
+            if it.let_shadows_buffer_binding_p(sym) {
+                let fmt = it
+                    .heap
+                    .make_string("Making %s buffer-local while locally let-bound!");
+                let name = it.heap.symbol(variable).name;
+                let message = it.heap.intern("message");
+                it.call2(message, fmt, name)?;
+            }
+            let blv = *it.heap.blv(idx);
+            if it.heap.is_buffer(blv.where_) && blv.where_ == cb {
+                // Make sure the current value is permanently recorded, if it's
+                // the default value.
+                it.heap.swap_in_global_binding(sym);
+            }
+            let dv = it.heap.cdr(it.heap.blv(idx).defcell);
+            let cell = it.heap.cons(variable, dv);
+            let new_alist = it.heap.cons(cell, alist);
+            if let Some(b) = it.heap.buffer_mut(cb) {
+                b.set_bvar(BufferSlot::LocalVarAlist, new_alist);
+            }
+            // If the symbol forwards into a C variable, then load the binding
+            // for this buffer now, to preserve the invariant that forwarded
+            // variables must always hold the value corresponding to the current
+            // buffer (they are swapped eagerly). See bug#34318.
+            if it.heap.blv(idx).fwd.is_some() {
+                it.swap_in_symval_forwarding(sym, idx);
+            }
+        }
+        Ok(variable)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fkill_local_variable`.
+    S_KILL_LOCAL_VARIABLE = "kill-local-variable", min 1;
+    fn f_kill_local_variable(it, variable) -> EvalResult {
+        it.check_symbol(variable)?;
+        let mut sym = variable;
+        let idx = loop {
+            match it.heap.symbol(sym).redirect {
+                Redirect::VarAlias(alias) => sym = alias,
+                Redirect::PlainVal => return Ok(variable),
+                Redirect::Forwarded(fwd) => {
+                    if let Fwd::BufferObj { slot, .. } = fwd
+                        && slot.local_flag() > 0
+                    {
+                        let cb = it.current_buffer;
+                        it.set_per_buffer_value_p(cb, slot, false);
+                        let defaults = it.heap.buffer_defaults();
+                        let dv = it.per_buffer_value(defaults, slot);
+                        it.set_per_buffer_value(cb, slot, dv);
+                    }
+                    return Ok(variable);
+                }
+                Redirect::Localized(idx) => break idx,
+            }
+        };
+        if it.heap.symbol(sym).trapped_write == TrappedWrite::Trapped {
+            let cb = it.current_buffer;
+            it.notify_variable_watchers(variable, Qnil, Qmakunbound, cb)?;
+        }
+        // Get rid of this buffer's alist element, if any.
+        let variable = sym; // Propagate variable indirection.
+        let cb = it.current_buffer;
+        let alist = it
+            .heap
+            .buffer(cb)
+            .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+            .unwrap_or(Qnil);
+        let tem = it.assq_no_quit(variable, alist);
+        if !tem.is_nil() {
+            let new_alist = it.fdelq(tem, alist)?;
+            if let Some(b) = it.heap.buffer_mut(cb) {
+                b.set_bvar(BufferSlot::LocalVarAlist, new_alist);
+            }
+        }
+        // If the symbol is set up with the current buffer's binding loaded,
+        // recompute its value. We have to do it now, or else forwarded objects
+        // won't work right.
+        if it.heap.blv(idx).where_ == cb {
             it.heap.swap_in_global_binding(sym);
         }
-        let dv = it.heap.cdr(it.heap.blv(idx).defcell);
-        let cell = it.heap.cons(variable, dv);
-        let new_alist = it.heap.cons(cell, alist);
-        if let Some(b) = it.heap.buffer_mut(cb) {
-            b.set_bvar(BufferSlot::LocalVarAlist, new_alist);
-        }
-        // If the symbol forwards into a C variable, then load the binding
-        // for this buffer now, to preserve the invariant that forwarded
-        // variables must always hold the value corresponding to the current
-        // buffer (they are swapped eagerly). See bug#34318.
-        if it.heap.blv(idx).fwd.is_some() {
-            it.swap_in_symval_forwarding(sym, idx);
-        }
+        Ok(variable)
     }
-    Ok(variable)
+}
+crate::defsubr! {
+    S_INDIRECT_FUNCTION = "indirect-function", min 1;
+    fn f_indirect_function(it, object, _noerror) -> EvalResult {
+        Ok(it.indirect_function(object))
+    }
+}
+crate::defsubr! {
+    S_AREF = "aref", min 2;
+    fn f_aref(it, array, idx) -> EvalResult {
+        it.faref(array, idx)
+    }
+}
+crate::defsubr! {
+    S_ASET = "aset", min 3;
+    fn f_aset(it, array, idx, newelt) -> EvalResult {
+        it.faset(array, idx, newelt)
+    }
 }
 
-/// C: `Fkill_local_variable`.
-fn f_kill_local_variable(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let variable = a[0];
-    it.check_symbol(variable)?;
-    let mut sym = variable;
-    let idx = loop {
-        match it.heap.symbol(sym).redirect {
-            Redirect::VarAlias(alias) => sym = alias,
-            Redirect::PlainVal => return Ok(variable),
-            Redirect::Forwarded(fwd) => {
-                if let Fwd::BufferObj { slot, .. } = fwd
-                    && slot.local_flag() > 0
-                {
-                    let cb = it.current_buffer;
-                    it.set_per_buffer_value_p(cb, slot, false);
-                    let defaults = it.heap.buffer_defaults();
-                    let dv = it.per_buffer_value(defaults, slot);
-                    it.set_per_buffer_value(cb, slot, dv);
+crate::defsubr! {
+    S_EQLSIGN = "=", min 1;
+    fn f_eqlsign(it, &rest a) -> EvalResult {
+        it.arithcompare_driver(a, ArithComparison::Equal)
+    }
+}
+crate::defsubr! {
+    S_LSS = "<", min 1;
+    fn f_lss(it, &rest a) -> EvalResult {
+        it.arithcompare_driver(a, ArithComparison::Less)
+    }
+}
+crate::defsubr! {
+    S_GTR = ">", min 1;
+    fn f_gtr(it, &rest a) -> EvalResult {
+        it.arithcompare_driver(a, ArithComparison::Grtr)
+    }
+}
+crate::defsubr! {
+    S_LEQ = "<=", min 1;
+    fn f_leq(it, &rest a) -> EvalResult {
+        it.arithcompare_driver(a, ArithComparison::LessOrEqual)
+    }
+}
+crate::defsubr! {
+    S_GEQ = ">=", min 1;
+    fn f_geq(it, &rest a) -> EvalResult {
+        it.arithcompare_driver(a, ArithComparison::GrtrOrEqual)
+    }
+}
+crate::defsubr! {
+    S_NEQ = "/=", min 2;
+    fn f_neq(it, num1, num2) -> EvalResult {
+        it.arithcompare(num1, num2, ArithComparison::NotEqual)
+    }
+}
+crate::defsubr! {
+    S_NUMBER_TO_STRING = "number-to-string", min 1;
+    fn f_number_to_string(it, number) -> EvalResult {
+        it.number_to_string(number)
+    }
+}
+crate::defsubr! {
+    /// C: `Fstring_to_number`.
+    S_STRING_TO_NUMBER = "string-to-number", min 1;
+    fn f_string_to_number(it, string, base) -> EvalResult {
+        it.check_string(string)?;
+        let b = if base.is_nil() {
+            10
+        } else {
+            let b = it.check_fixnum(base)?;
+            if !(2..=16).contains(&b) {
+                return Err(it.xsignal1(Qargs_out_of_range, base));
+            }
+            b as u32
+        };
+        let bytes = it.heap.string(string).bytes().to_vec();
+        let mut p = 0;
+        while p < bytes.len() && (bytes[p] == b' ' || bytes[p] == b'\t') {
+            p += 1;
+        }
+        match reader::string_to_number(&mut it.heap, &bytes[p..], b) {
+            Ok((Some(v), _)) => Ok(v),
+            Ok((None, _)) => Ok(LispObject::from_fixnum(0)),
+            Err(e) => Err(it.read_error_to_unwind(e)),
+        }
+    }
+}
+
+crate::defsubr! {
+    S_PLUS = "+", min 0;
+    fn f_plus(it, &rest a) -> EvalResult {
+        if a.is_empty() {
+            return Ok(LispObject::from_fixnum(0));
+        }
+        let x = it.check_number_coerce_marker(a[0])?;
+        if a.len() == 1 {
+            Ok(x)
+        } else {
+            it.arith_driver(ArithOp::Add, a, x)
+        }
+    }
+}
+crate::defsubr! {
+    S_MINUS = "-", min 0;
+    fn f_minus(it, &rest a) -> EvalResult {
+        if a.is_empty() {
+            return Ok(LispObject::from_fixnum(0));
+        }
+        let x = it.check_number_coerce_marker(a[0])?;
+        if a.len() == 1 {
+            if let Some(n) = x.as_fixnum() {
+                return it.make_int(-(n as i128));
+            }
+            if x.is_float() {
+                let f = it.heap.float_value(x);
+                return Ok(it.heap.make_float(-f));
+            }
+            let b = it.integer_value(x);
+            return it.make_integer(-b);
+        }
+        it.arith_driver(ArithOp::Sub, a, x)
+    }
+}
+crate::defsubr! {
+    S_TIMES = "*", min 0;
+    fn f_times(it, &rest a) -> EvalResult {
+        if a.is_empty() {
+            return Ok(LispObject::from_fixnum(1));
+        }
+        let x = it.check_number_coerce_marker(a[0])?;
+        if a.len() == 1 {
+            Ok(x)
+        } else {
+            it.arith_driver(ArithOp::Mult, a, x)
+        }
+    }
+}
+crate::defsubr! {
+    S_QUO = "/", min 1;
+    fn f_quo(it, &rest a) -> EvalResult {
+        let x = it.check_number_coerce_marker(a[0])?;
+        if a.len() == 1 {
+            if let Some(n) = x.as_fixnum() {
+                if n == 0 {
+                    return Err(it.xsignal0(Qarith_error));
                 }
-                return Ok(variable);
+                return Ok(LispObject::from_fixnum(1 / n));
             }
-            Redirect::Localized(idx) => break idx,
-        }
-    };
-    if it.heap.symbol(sym).trapped_write == TrappedWrite::Trapped {
-        let cb = it.current_buffer;
-        it.notify_variable_watchers(variable, Qnil, Qmakunbound, cb)?;
-    }
-    // Get rid of this buffer's alist element, if any.
-    let variable = sym; // Propagate variable indirection.
-    let cb = it.current_buffer;
-    let alist = it
-        .heap
-        .buffer(cb)
-        .map(|b| b.bvar(BufferSlot::LocalVarAlist))
-        .unwrap_or(Qnil);
-    let tem = it.assq_no_quit(variable, alist);
-    if !tem.is_nil() {
-        let new_alist = it.fdelq(tem, alist)?;
-        if let Some(b) = it.heap.buffer_mut(cb) {
-            b.set_bvar(BufferSlot::LocalVarAlist, new_alist);
-        }
-    }
-    // If the symbol is set up with the current buffer's binding loaded,
-    // recompute its value. We have to do it now, or else forwarded objects
-    // won't work right.
-    if it.heap.blv(idx).where_ == cb {
-        it.heap.swap_in_global_binding(sym);
-    }
-    Ok(variable)
-}
-fn f_indirect_function(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(it.indirect_function(a[0]))
-}
-fn f_aref(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.faref(a[0], a[1])
-}
-fn f_aset(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.faset(a[0], a[1], a[2])
-}
-
-fn f_eqlsign(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.arithcompare_driver(a, ArithComparison::Equal)
-}
-fn f_lss(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.arithcompare_driver(a, ArithComparison::Less)
-}
-fn f_gtr(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.arithcompare_driver(a, ArithComparison::Grtr)
-}
-fn f_leq(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.arithcompare_driver(a, ArithComparison::LessOrEqual)
-}
-fn f_geq(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.arithcompare_driver(a, ArithComparison::GrtrOrEqual)
-}
-fn f_neq(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.arithcompare(a[0], a[1], ArithComparison::NotEqual)
-}
-fn f_number_to_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.number_to_string(a[0])
-}
-/// C: `Fstring_to_number`.
-fn f_string_to_number(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (string, base) = (a[0], a[1]);
-    it.check_string(string)?;
-    let b = if base.is_nil() {
-        10
-    } else {
-        let b = it.check_fixnum(base)?;
-        if !(2..=16).contains(&b) {
-            return Err(it.xsignal1(Qargs_out_of_range, base));
-        }
-        b as u32
-    };
-    let bytes = it.heap.string(string).bytes().to_vec();
-    let mut p = 0;
-    while p < bytes.len() && (bytes[p] == b' ' || bytes[p] == b'\t') {
-        p += 1;
-    }
-    match reader::string_to_number(&mut it.heap, &bytes[p..], b) {
-        Ok((Some(v), _)) => Ok(v),
-        Ok((None, _)) => Ok(LispObject::from_fixnum(0)),
-        Err(e) => Err(it.read_error_to_unwind(e)),
-    }
-}
-
-fn f_plus(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a.is_empty() {
-        return Ok(LispObject::from_fixnum(0));
-    }
-    let x = it.check_number_coerce_marker(a[0])?;
-    if a.len() == 1 {
-        Ok(x)
-    } else {
-        it.arith_driver(ArithOp::Add, a, x)
-    }
-}
-fn f_minus(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a.is_empty() {
-        return Ok(LispObject::from_fixnum(0));
-    }
-    let x = it.check_number_coerce_marker(a[0])?;
-    if a.len() == 1 {
-        if let Some(n) = x.as_fixnum() {
-            return it.make_int(-(n as i128));
-        }
-        if x.is_float() {
-            let f = it.heap.float_value(x);
-            return Ok(it.heap.make_float(-f));
-        }
-        let b = it.integer_value(x);
-        return it.make_integer(-b);
-    }
-    it.arith_driver(ArithOp::Sub, a, x)
-}
-fn f_times(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a.is_empty() {
-        return Ok(LispObject::from_fixnum(1));
-    }
-    let x = it.check_number_coerce_marker(a[0])?;
-    if a.len() == 1 {
-        Ok(x)
-    } else {
-        it.arith_driver(ArithOp::Mult, a, x)
-    }
-}
-fn f_quo(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let x = it.check_number_coerce_marker(a[0])?;
-    if a.len() == 1 {
-        if let Some(n) = x.as_fixnum() {
-            if n == 0 {
-                return Err(it.xsignal0(Qarith_error));
+            if x.is_float() {
+                let f = it.heap.float_value(x);
+                return Ok(it.heap.make_float(1.0 / f));
             }
-            return Ok(LispObject::from_fixnum(1 / n));
+            // Dividing 1 by any bignum yields 0.
+            return Ok(LispObject::from_fixnum(0));
         }
-        if x.is_float() {
-            let f = it.heap.float_value(x);
-            return Ok(it.heap.make_float(1.0 / f));
-        }
-        // Dividing 1 by any bignum yields 0.
-        return Ok(LispObject::from_fixnum(0));
-    }
-    // Do all computation in floating-point if any arg is a float.
-    for &arg in &a[2..] {
-        if arg.is_float() {
-            let f = it.xfloatint(x);
-            return it.floatop_arith_driver(ArithOp::Div, a, 0, 0.0, f);
-        }
-    }
-    it.arith_driver(ArithOp::Div, a, x)
-}
-fn f_rem(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let x = it.check_integer_coerce_marker(a[0])?;
-    let y = it.check_integer_coerce_marker(a[1])?;
-    it.integer_remainder(x, y, false)
-}
-fn f_mod(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let x = it.check_number_coerce_marker(a[0])?;
-    let y = it.check_number_coerce_marker(a[1])?;
-    if x.is_float() || y.is_float() {
-        return it.fmod_float(x, y);
-    }
-    it.integer_remainder(x, y, true)
-}
-fn f_max(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.minmax_driver(a, ArithComparison::Grtr)
-}
-fn f_min(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.minmax_driver(a, ArithComparison::Less)
-}
-fn f_logand(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a.is_empty() {
-        return Ok(LispObject::from_fixnum(-1));
-    }
-    let x = it.check_integer_coerce_marker(a[0])?;
-    if a.len() == 1 {
-        Ok(x)
-    } else {
-        it.arith_driver(ArithOp::Logand, a, x)
-    }
-}
-fn f_logior(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a.is_empty() {
-        return Ok(LispObject::from_fixnum(0));
-    }
-    let x = it.check_integer_coerce_marker(a[0])?;
-    if a.len() == 1 {
-        Ok(x)
-    } else {
-        it.arith_driver(ArithOp::Logior, a, x)
-    }
-}
-fn f_logxor(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a.is_empty() {
-        return Ok(LispObject::from_fixnum(0));
-    }
-    let x = it.check_integer_coerce_marker(a[0])?;
-    if a.len() == 1 {
-        Ok(x)
-    } else {
-        it.arith_driver(ArithOp::Logxor, a, x)
-    }
-}
-/// C: `Flogcount`.
-fn f_logcount(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_integer(a[0])?;
-    if let Some(n) = a[0].as_fixnum() {
-        let v: u64 = if n < 0 { (-1 - n) as u64 } else { n as u64 };
-        return Ok(LispObject::from_fixnum(v.count_ones() as i64));
-    }
-    let b = it.integer_value(a[0]);
-    // C: popcount of the complement for negatives.
-    let nonneg = if b.is_negative() { !b } else { b };
-    Ok(LispObject::from_fixnum(
-        nonneg.magnitude().count_ones() as i64
-    ))
-}
-/// C: `Fash`.
-fn f_ash(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (value, count) = (a[0], a[1]);
-    it.check_integer(value)?;
-    it.check_integer(count)?;
-    let Some(c) = count.as_fixnum() else {
-        // A bignum COUNT.
-        if value == LispObject::from_fixnum(0) {
-            return Ok(value);
-        }
-        if it.integer_value(count).is_negative() {
-            let neg = if let Some(v) = value.as_fixnum() {
-                v < 0
-            } else {
-                it.integer_value(value).is_negative()
-            };
-            return Ok(LispObject::from_fixnum(if neg { -1 } else { 0 }));
-        }
-        return Err(it.overflow_error());
-    };
-    if c <= 0 {
-        if c == 0 {
-            return Ok(value);
-        }
-        if let Some(v) = value.as_fixnum() {
-            let shift = -c;
-            let result = if shift < 64 {
-                v >> shift
-            } else if v < 0 {
-                -1
-            } else {
-                0
-            };
-            return Ok(LispObject::from_fixnum(result));
-        }
-    }
-    let zval = it.integer_value(value);
-    if c < 0 {
-        // mpz_fdiv_q_2exp: arithmetic (floor) shift.
-        let shift = (-c) as u64;
-        if shift > u32::MAX as u64 {
-            return Ok(LispObject::from_fixnum(if zval.is_negative() {
-                -1
-            } else {
-                0
-            }));
-        }
-        return it.make_integer(zval >> (shift as usize));
-    }
-    // C: emacs_mpz_mul_2exp, then make_integer_mpz's integer-width
-    // check. The result has exactly bits(VALUE) + COUNT bits (0 stays
-    // 0), so the rejection is decided without computing it.
-    if zval.is_zero() {
-        return Ok(LispObject::from_fixnum(0));
-    }
-    let width = it.var_int(Qinteger_width).max(128) as u64;
-    if zval.bits() + c as u64 > width {
-        return Err(it.overflow_error());
-    }
-    it.make_integer(zval << (c as usize))
-}
-fn f_add1(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let n = it.check_number_coerce_marker(a[0])?;
-    if let Some(i) = n.as_fixnum() {
-        return it.make_int(i as i128 + 1);
-    }
-    if n.is_float() {
-        let f = it.heap.float_value(n);
-        return Ok(it.heap.make_float(1.0 + f));
-    }
-    let b = it.integer_value(n) + 1;
-    it.make_integer(b)
-}
-fn f_sub1(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let n = it.check_number_coerce_marker(a[0])?;
-    if let Some(i) = n.as_fixnum() {
-        return it.make_int(i as i128 - 1);
-    }
-    if n.is_float() {
-        let f = it.heap.float_value(n);
-        return Ok(it.heap.make_float(-1.0 + f));
-    }
-    let b = it.integer_value(n) - 1;
-    it.make_integer(b)
-}
-fn f_lognot(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_integer(a[0])?;
-    if let Some(n) = a[0].as_fixnum() {
-        return Ok(LispObject::from_fixnum(!n));
-    }
-    let b = !it.integer_value(a[0]);
-    it.make_integer(b)
-}
-/// C: `Fbyteorder` — 108 (`l`) on every supported target.
-fn f_byteorder(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(LispObject::from_fixnum(108))
-}
-
-/// C: `Fstring`, src/character.c — a string of the argument characters;
-/// unibyte when all are ASCII (`make_string_from_bytes` semantics).
-fn f_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let mut bytes = Vec::with_capacity(a.len());
-    for &c in a {
-        let c = it.check_character(c)?;
-        char_string(c, &mut bytes);
-    }
-    if bytes.len() == a.len() {
-        return Ok(it.heap.make_unibyte_string(&bytes));
-    }
-    Ok(it.heap.make_multibyte_string(bytes, a.len()))
-}
-
-/// C: `Funibyte_string`, src/character.c.
-fn f_unibyte_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let mut bytes = Vec::with_capacity(a.len());
-    for &b in a {
-        // C: CHECK_RANGED_INTEGER (args[i], 0, 255).
-        match b.as_fixnum() {
-            Some(n) if (0..=255).contains(&n) => bytes.push(n as u8),
-            _ => {
-                let lo = LispObject::from_fixnum(0);
-                let hi = LispObject::from_fixnum(255);
-                return Err(it.args_out_of_range_3(b, lo, hi));
+        // Do all computation in floating-point if any arg is a float.
+        for &arg in &a[2..] {
+            if arg.is_float() {
+                let f = it.xfloatint(x);
+                return it.floatop_arith_driver(ArithOp::Div, a, 0, 0.0, f);
             }
         }
+        it.arith_driver(ArithOp::Div, a, x)
     }
-    Ok(it.heap.make_unibyte_string(&bytes))
+}
+crate::defsubr! {
+    S_REM = "%", min 2;
+    fn f_rem(it, arg0, arg1) -> EvalResult {
+        let x = it.check_integer_coerce_marker(arg0)?;
+        let y = it.check_integer_coerce_marker(arg1)?;
+        it.integer_remainder(x, y, false)
+    }
+}
+crate::defsubr! {
+    S_MOD = "mod", min 2;
+    fn f_mod(it, arg0, arg1) -> EvalResult {
+        let x = it.check_number_coerce_marker(arg0)?;
+        let y = it.check_number_coerce_marker(arg1)?;
+        if x.is_float() || y.is_float() {
+            return it.fmod_float(x, y);
+        }
+        it.integer_remainder(x, y, true)
+    }
+}
+crate::defsubr! {
+    S_MAX = "max", min 1;
+    fn f_max(it, &rest a) -> EvalResult {
+        it.minmax_driver(a, ArithComparison::Grtr)
+    }
+}
+crate::defsubr! {
+    S_MIN = "min", min 1;
+    fn f_min(it, &rest a) -> EvalResult {
+        it.minmax_driver(a, ArithComparison::Less)
+    }
+}
+crate::defsubr! {
+    S_LOGAND = "logand", min 0;
+    fn f_logand(it, &rest a) -> EvalResult {
+        if a.is_empty() {
+            return Ok(LispObject::from_fixnum(-1));
+        }
+        let x = it.check_integer_coerce_marker(a[0])?;
+        if a.len() == 1 {
+            Ok(x)
+        } else {
+            it.arith_driver(ArithOp::Logand, a, x)
+        }
+    }
+}
+crate::defsubr! {
+    S_LOGIOR = "logior", min 0;
+    fn f_logior(it, &rest a) -> EvalResult {
+        if a.is_empty() {
+            return Ok(LispObject::from_fixnum(0));
+        }
+        let x = it.check_integer_coerce_marker(a[0])?;
+        if a.len() == 1 {
+            Ok(x)
+        } else {
+            it.arith_driver(ArithOp::Logior, a, x)
+        }
+    }
+}
+crate::defsubr! {
+    S_LOGXOR = "logxor", min 0;
+    fn f_logxor(it, &rest a) -> EvalResult {
+        if a.is_empty() {
+            return Ok(LispObject::from_fixnum(0));
+        }
+        let x = it.check_integer_coerce_marker(a[0])?;
+        if a.len() == 1 {
+            Ok(x)
+        } else {
+            it.arith_driver(ArithOp::Logxor, a, x)
+        }
+    }
+}
+crate::defsubr! {
+    /// C: `Flogcount`.
+    S_LOGCOUNT = "logcount", min 1;
+    fn f_logcount(it, value) -> EvalResult {
+        it.check_integer(value)?;
+        if let Some(n) = value.as_fixnum() {
+            let v: u64 = if n < 0 { (-1 - n) as u64 } else { n as u64 };
+            return Ok(LispObject::from_fixnum(v.count_ones() as i64));
+        }
+        let b = it.integer_value(value);
+        // C: popcount of the complement for negatives.
+        let nonneg = if b.is_negative() { !b } else { b };
+        Ok(LispObject::from_fixnum(
+            nonneg.magnitude().count_ones() as i64
+        ))
+    }
+}
+crate::defsubr! {
+    /// C: `Fash`.
+    S_ASH = "ash", min 2;
+    fn f_ash(it, value, count) -> EvalResult {
+        it.check_integer(value)?;
+        it.check_integer(count)?;
+        let Some(c) = count.as_fixnum() else {
+            // A bignum COUNT.
+            if value == LispObject::from_fixnum(0) {
+                return Ok(value);
+            }
+            if it.integer_value(count).is_negative() {
+                let neg = if let Some(v) = value.as_fixnum() {
+                    v < 0
+                } else {
+                    it.integer_value(value).is_negative()
+                };
+                return Ok(LispObject::from_fixnum(if neg { -1 } else { 0 }));
+            }
+            return Err(it.overflow_error());
+        };
+        if c <= 0 {
+            if c == 0 {
+                return Ok(value);
+            }
+            if let Some(v) = value.as_fixnum() {
+                let shift = -c;
+                let result = if shift < 64 {
+                    v >> shift
+                } else if v < 0 {
+                    -1
+                } else {
+                    0
+                };
+                return Ok(LispObject::from_fixnum(result));
+            }
+        }
+        let zval = it.integer_value(value);
+        if c < 0 {
+            // mpz_fdiv_q_2exp: arithmetic (floor) shift.
+            let shift = (-c) as u64;
+            if shift > u32::MAX as u64 {
+                return Ok(LispObject::from_fixnum(if zval.is_negative() {
+                    -1
+                } else {
+                    0
+                }));
+            }
+            return it.make_integer(zval >> (shift as usize));
+        }
+        // C: emacs_mpz_mul_2exp, then make_integer_mpz's integer-width
+        // check. The result has exactly bits(VALUE) + COUNT bits (0 stays
+        // 0), so the rejection is decided without computing it.
+        if zval.is_zero() {
+            return Ok(LispObject::from_fixnum(0));
+        }
+        let width = it.var_int(Qinteger_width).max(128) as u64;
+        if zval.bits() + c as u64 > width {
+            return Err(it.overflow_error());
+        }
+        it.make_integer(zval << (c as usize))
+    }
+}
+crate::defsubr! {
+    S_ADD1 = "1+", min 1;
+    fn f_add1(it, number) -> EvalResult {
+        let n = it.check_number_coerce_marker(number)?;
+        if let Some(i) = n.as_fixnum() {
+            return it.make_int(i as i128 + 1);
+        }
+        if n.is_float() {
+            let f = it.heap.float_value(n);
+            return Ok(it.heap.make_float(1.0 + f));
+        }
+        let b = it.integer_value(n) + 1;
+        it.make_integer(b)
+    }
+}
+crate::defsubr! {
+    S_SUB1 = "1-", min 1;
+    fn f_sub1(it, number) -> EvalResult {
+        let n = it.check_number_coerce_marker(number)?;
+        if let Some(i) = n.as_fixnum() {
+            return it.make_int(i as i128 - 1);
+        }
+        if n.is_float() {
+            let f = it.heap.float_value(n);
+            return Ok(it.heap.make_float(-1.0 + f));
+        }
+        let b = it.integer_value(n) - 1;
+        it.make_integer(b)
+    }
+}
+crate::defsubr! {
+    S_LOGNOT = "lognot", min 1;
+    fn f_lognot(it, number) -> EvalResult {
+        it.check_integer(number)?;
+        if let Some(n) = number.as_fixnum() {
+            return Ok(LispObject::from_fixnum(!n));
+        }
+        let b = !it.integer_value(number);
+        it.make_integer(b)
+    }
+}
+crate::defsubr! {
+    /// C: `Fbyteorder` — 108 (`l`) on every supported target.
+    S_BYTEORDER = "byteorder", min 0;
+    fn f_byteorder(_it) -> EvalResult {
+        Ok(LispObject::from_fixnum(108))
+    }
 }
 
-/// C: `Fmax_char`, src/character.c.
-fn f_max_char(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(LispObject::from_fixnum(if a[0].is_nil() {
-        MAX_CHAR as i64
-    } else {
-        lisp_core::character::MAX_UNICODE_CHAR as i64
-    }))
+crate::defsubr! {
+    /// C: `Fstring`, src/character.c — a string of the argument characters;
+    /// unibyte when all are ASCII (`make_string_from_bytes` semantics).
+    S_STRING = "string", min 0;
+    fn f_string(it, &rest a) -> EvalResult {
+        let mut bytes = Vec::with_capacity(a.len());
+        for &c in a {
+            let c = it.check_character(c)?;
+            char_string(c, &mut bytes);
+        }
+        if bytes.len() == a.len() {
+            return Ok(it.heap.make_unibyte_string(&bytes));
+        }
+        Ok(it.heap.make_multibyte_string(bytes, a.len()))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Funibyte_string`, src/character.c.
+    S_UNIBYTE_STRING = "unibyte-string", min 0;
+    fn f_unibyte_string(it, &rest a) -> EvalResult {
+        let mut bytes = Vec::with_capacity(a.len());
+        for &b in a {
+            // C: CHECK_RANGED_INTEGER (args[i], 0, 255).
+            match b.as_fixnum() {
+                Some(n) if (0..=255).contains(&n) => bytes.push(n as u8),
+                _ => {
+                    let lo = LispObject::from_fixnum(0);
+                    let hi = LispObject::from_fixnum(255);
+                    return Err(it.args_out_of_range_3(b, lo, hi));
+                }
+            }
+        }
+        Ok(it.heap.make_unibyte_string(&bytes))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fmax_char`, src/character.c.
+    S_MAX_CHAR = "max-char", min 0;
+    fn f_max_char(_it, unicode) -> EvalResult {
+        Ok(LispObject::from_fixnum(if unicode.is_nil() {
+            MAX_CHAR as i64
+        } else {
+            lisp_core::character::MAX_UNICODE_CHAR as i64
+        }))
+    }
 }
 
 /// C: `syms_of_data` (minus the error hierarchy, see `errors.rs`).
 pub fn syms_of_data(it: &mut Interp) {
-    it.defsubr("indirect-variable", 1, 1, f_indirect_variable);
-    it.defsubr("interactive-form", 1, 1, f_interactive_form);
-    it.defsubr("command-modes", 1, 1, f_command_modes);
-    it.defsubr("eq", 2, 2, f_eq);
-    it.defsubr("null", 1, 1, f_null);
-    it.defsubr("type-of", 1, 1, f_type_of);
-    it.defsubr("cl-type-of", 1, 1, f_cl_type_of);
-    it.defsubr("listp", 1, 1, f_listp);
-    it.defsubr("nlistp", 1, 1, f_nlistp);
-    it.defsubr("consp", 1, 1, f_consp);
-    it.defsubr("atom", 1, 1, f_atom);
-    it.defsubr("integerp", 1, 1, f_integerp);
-    it.defsubr("integer-or-marker-p", 1, 1, f_integer_or_marker_p);
-    it.defsubr("numberp", 1, 1, f_numberp);
-    it.defsubr("number-or-marker-p", 1, 1, f_number_or_marker_p);
-    it.defsubr("floatp", 1, 1, f_floatp);
-    it.defsubr("natnump", 1, 1, f_natnump);
-    it.defsubr("bare-symbol-p", 1, 1, f_bare_symbol_p);
-    it.defsubr("symbol-with-pos-p", 1, 1, f_symbol_with_pos_p);
-    it.defsubr("symbolp", 1, 1, f_symbolp);
-    it.defsubr("keywordp", 1, 1, f_keywordp);
-    it.defsubr("stringp", 1, 1, f_stringp);
-    it.defsubr("multibyte-string-p", 1, 1, f_multibyte_string_p);
-    it.defsubr("vectorp", 1, 1, f_vectorp);
-    it.defsubr("recordp", 1, 1, f_recordp);
-    it.defsubr("char-table-p", 1, 1, f_char_table_p);
-    it.defsubr("vector-or-char-table-p", 1, 1, f_vector_or_char_table_p);
-    it.defsubr("arrayp", 1, 1, f_arrayp);
-    it.defsubr("sequencep", 1, 1, f_sequencep);
-    it.defsubr("bufferp", 1, 1, f_bufferp);
-    it.defsubr("markerp", 1, 1, f_markerp);
-    it.defsubr("subrp", 1, 1, f_subrp);
-    it.defsubr("byte-code-function-p", 1, 1, f_byte_code_function_p);
-    it.defsubr("interpreted-function-p", 1, 1, f_interpreted_function_p);
-    it.defsubr("closurep", 1, 1, f_closurep);
-    it.defsubr("module-function-p", 1, 1, f_module_function_p);
-    it.defsubr("char-or-string-p", 1, 1, f_char_or_string_p);
+    it.register_subrs(&[
+        S_INDIRECT_VARIABLE,
+        S_INTERACTIVE_FORM,
+        S_COMMAND_MODES,
+        S_EQ,
+        S_NULL,
+        S_TYPE_OF,
+        S_CL_TYPE_OF,
+        S_LISTP,
+        S_NLISTP,
+        S_CONSP,
+        S_ATOM,
+        S_INTEGERP,
+        S_INTEGER_OR_MARKER_P,
+        S_NUMBERP,
+        S_NUMBER_OR_MARKER_P,
+        S_FLOATP,
+        S_NATNUMP,
+        S_BARE_SYMBOL_P,
+        S_SYMBOL_WITH_POS_P,
+        S_SYMBOLP,
+        S_KEYWORDP,
+        S_STRINGP,
+        S_MULTIBYTE_STRING_P,
+        S_VECTORP,
+        S_RECORDP,
+        S_CHAR_TABLE_P,
+        S_VECTOR_OR_CHAR_TABLE_P,
+        S_ARRAYP,
+        S_SEQUENCEP,
+        S_BUFFERP,
+        S_MARKERP,
+        S_SUBRP,
+        S_BYTE_CODE_FUNCTION_P,
+        S_INTERPRETED_FUNCTION_P,
+        S_CLOSUREP,
+        S_MODULE_FUNCTION_P,
+        S_CHAR_OR_STRING_P,
+    ]);
     // C: src/character.c, needed by CHECK_CHARACTER users here.
-    it.defsubr("characterp", 1, 2, f_characterp);
-    it.defsubr("max-char", 0, 1, f_max_char);
-    it.defsubr("string", 0, MANY, f_string);
-    it.defsubr("unibyte-string", 0, MANY, f_unibyte_string);
-    it.defsubr("threadp", 1, 1, f_threadp);
-    it.defsubr("mutexp", 1, 1, f_mutexp);
-    it.defsubr("condition-variable-p", 1, 1, f_condition_variable_p);
-    it.defsubr("car", 1, 1, f_car);
-    it.defsubr("cdr", 1, 1, f_cdr);
-    it.defsubr("car-safe", 1, 1, f_car_safe);
-    it.defsubr("cdr-safe", 1, 1, f_cdr_safe);
-    it.defsubr("setcar", 2, 2, f_setcar);
-    it.defsubr("setcdr", 2, 2, f_setcdr);
-    it.defsubr("symbol-function", 1, 1, f_symbol_function);
-    it.defsubr("indirect-function", 1, 2, f_indirect_function);
-    it.defsubr("symbol-plist", 1, 1, f_symbol_plist);
-    it.defsubr("symbol-name", 1, 1, f_symbol_name);
-    it.defsubr("bare-symbol", 1, 1, f_bare_symbol);
-    it.defsubr("remove-pos-from-symbol", 1, 1, f_remove_pos_from_symbol);
-    it.defsubr("makunbound", 1, 1, f_makunbound);
-    it.defsubr(
-        "make-variable-buffer-local",
-        1,
-        1,
-        f_make_variable_buffer_local,
-    );
-    it.defsubr("make-local-variable", 1, 1, f_make_local_variable);
-    it.defsubr("kill-local-variable", 1, 1, f_kill_local_variable);
-    it.defsubr("fmakunbound", 1, 1, f_fmakunbound);
-    it.defsubr("boundp", 1, 1, f_boundp);
-    it.defsubr("fboundp", 1, 1, f_fboundp);
-    it.defsubr("fset", 2, 2, f_fset);
-    it.defsubr("defalias", 2, 3, f_defalias);
-    it.defsubr("setplist", 2, 2, f_setplist);
-    it.defsubr("symbol-value", 1, 1, f_symbol_value);
-    it.defsubr("set", 2, 2, f_set);
-    it.defsubr("default-boundp", 1, 1, f_default_boundp);
-    it.defsubr("default-value", 1, 1, f_default_value);
-    it.defsubr("set-default", 2, 2, f_set_default);
-    it.defsubr("local-variable-p", 1, 2, f_local_variable_p);
-    it.defsubr("local-variable-if-set-p", 1, 2, f_local_variable_if_set_p);
-    it.defsubr("buffer-local-value", 2, 2, f_buffer_local_value);
-    it.defsubr("buffer-local-variables", 0, 1, f_buffer_local_variables);
-    it.defsubr("variable-binding-locus", 1, 1, f_variable_binding_locus);
-    it.defsubr("aref", 2, 2, f_aref);
-    it.defsubr("aset", 3, 3, f_aset);
-    it.defsubr("number-to-string", 1, 1, f_number_to_string);
-    it.defsubr("string-to-number", 1, 2, f_string_to_number);
-    it.defsubr("=", 1, MANY, f_eqlsign);
-    it.defsubr("<", 1, MANY, f_lss);
-    it.defsubr(">", 1, MANY, f_gtr);
-    it.defsubr("<=", 1, MANY, f_leq);
-    it.defsubr(">=", 1, MANY, f_geq);
-    it.defsubr("/=", 2, 2, f_neq);
-    it.defsubr("+", 0, MANY, f_plus);
-    it.defsubr("-", 0, MANY, f_minus);
-    it.defsubr("*", 0, MANY, f_times);
-    it.defsubr("/", 1, MANY, f_quo);
-    it.defsubr("%", 2, 2, f_rem);
-    it.defsubr("mod", 2, 2, f_mod);
-    it.defsubr("max", 1, MANY, f_max);
-    it.defsubr("min", 1, MANY, f_min);
-    it.defsubr("logand", 0, MANY, f_logand);
-    it.defsubr("logior", 0, MANY, f_logior);
-    it.defsubr("logxor", 0, MANY, f_logxor);
-    it.defsubr("logcount", 1, 1, f_logcount);
-    it.defsubr("ash", 2, 2, f_ash);
-    it.defsubr("1+", 1, 1, f_add1);
-    it.defsubr("1-", 1, 1, f_sub1);
-    it.defsubr("lognot", 1, 1, f_lognot);
-    it.defsubr("byteorder", 0, 0, f_byteorder);
-    it.defsubr("subr-arity", 1, 1, f_subr_arity);
-    it.defsubr("subr-name", 1, 1, f_subr_name);
-    it.defsubr("native-comp-function-p", 1, 1, f_native_comp_function_p);
-    it.defsubr("subr-native-lambda-list", 1, 1, f_subr_native_lambda_list);
-    it.defsubr("subr-type", 1, 1, f_subr_type);
+    it.register_subrs(&[
+        S_CHARACTERP,
+        S_MAX_CHAR,
+        S_STRING,
+        S_UNIBYTE_STRING,
+        S_THREADP,
+        S_MUTEXP,
+        S_CONDITION_VARIABLE_P,
+        S_CAR,
+        S_CDR,
+        S_CAR_SAFE,
+        S_CDR_SAFE,
+        S_SETCAR,
+        S_SETCDR,
+        S_SYMBOL_FUNCTION,
+        S_INDIRECT_FUNCTION,
+        S_SYMBOL_PLIST,
+        S_SYMBOL_NAME,
+        S_BARE_SYMBOL,
+        S_REMOVE_POS_FROM_SYMBOL,
+        S_MAKUNBOUND,
+        S_MAKE_VARIABLE_BUFFER_LOCAL,
+        S_MAKE_LOCAL_VARIABLE,
+        S_KILL_LOCAL_VARIABLE,
+        S_FMAKUNBOUND,
+        S_BOUNDP,
+        S_FBOUNDP,
+        S_FSET,
+        S_DEFALIAS,
+        S_SETPLIST,
+        S_SYMBOL_VALUE,
+        S_SET,
+        S_DEFAULT_BOUNDP,
+        S_DEFAULT_VALUE,
+        S_SET_DEFAULT,
+        S_LOCAL_VARIABLE_P,
+        S_LOCAL_VARIABLE_IF_SET_P,
+        S_BUFFER_LOCAL_VALUE,
+        S_BUFFER_LOCAL_VARIABLES,
+        S_VARIABLE_BINDING_LOCUS,
+        S_AREF,
+        S_ASET,
+        S_NUMBER_TO_STRING,
+        S_STRING_TO_NUMBER,
+        S_EQLSIGN,
+        S_LSS,
+        S_GTR,
+        S_LEQ,
+        S_GEQ,
+        S_NEQ,
+        S_PLUS,
+        S_MINUS,
+        S_TIMES,
+        S_QUO,
+        S_REM,
+        S_MOD,
+        S_MAX,
+        S_MIN,
+        S_LOGAND,
+        S_LOGIOR,
+        S_LOGXOR,
+        S_LOGCOUNT,
+        S_ASH,
+        S_ADD1,
+        S_SUB1,
+        S_LOGNOT,
+        S_BYTEORDER,
+        S_SUBR_ARITY,
+        S_SUBR_NAME,
+        S_NATIVE_COMP_FUNCTION_P,
+        S_SUBR_NATIVE_LAMBDA_LIST,
+        S_SUBR_TYPE,
+    ]);
 
     // most-positive-fixnum / most-negative-fixnum: constants.
     it.defvar_lisp(
@@ -2921,7 +3245,9 @@ pub fn syms_of_data(it: &mut Interp) {
     // C: init_bignum — integer_width = 1 << 16 (DEFVAR_INT in alloc.c).
     it.defvar_int(Qinteger_width, 1 << 16);
 
-    it.defsubr("add-variable-watcher", 2, 2, f_add_variable_watcher);
-    it.defsubr("remove-variable-watcher", 2, 2, f_remove_variable_watcher);
-    it.defsubr("get-variable-watchers", 1, 1, f_get_variable_watchers);
+    it.register_subrs(&[
+        S_ADD_VARIABLE_WATCHER,
+        S_REMOVE_VARIABLE_WATCHER,
+        S_GET_VARIABLE_WATCHERS,
+    ]);
 }

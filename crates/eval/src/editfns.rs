@@ -838,151 +838,186 @@ fn extend_property_ranges(
     }
 }
 
-/// C: `Fformat`.
-fn f_format(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.styled_format(a, false)
+crate::defsubr! {
+    /// C: `Fformat`.
+    S_FORMAT = "format", min 1;
+    fn f_format(it, &rest a) -> EvalResult {
+        it.styled_format(a, false)
+    }
 }
 
-/// C: `Fformat_message`.
-fn f_format_message(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.styled_format(a, true)
+crate::defsubr! {
+    /// C: `Fformat_message`.
+    S_FORMAT_MESSAGE = "format-message", min 1;
+    fn f_format_message(it, &rest a) -> EvalResult {
+        it.styled_format(a, true)
+    }
 }
 
-/// C: `Fmessage` — in batch mode the message goes to stderr.
-fn f_message(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let fmt = a[0];
-    if fmt.is_nil() || (fmt.is_string() && it.heap.string(fmt).nbytes() == 0) {
-        // C: message1 (0).
-        it.message_to_stderr(None);
-        return Ok(fmt);
-    }
-    let val = it.styled_format(a, true)?;
-    // C: message3 — message_dolog (the *Messages* buffer) needs buffers;
-    // then message3_nolog unless inhibited.
-    if it.var(Qinhibit_message).is_nil() {
-        it.message_to_stderr(Some(val));
-    }
-    Ok(val)
-}
-
-/// C: `Fmessage_box`. A nil format is `message1 (0)`; otherwise the
-/// formatted text is handed to `x-popup-dialog`, which on the initial
-/// (non-window) frame of a batch session shows nothing, and the text is
-/// returned.
-fn f_message_box(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a[0].is_nil() {
-        it.message_to_stderr(None);
-        return Ok(Qnil);
-    }
-    it.styled_format(a, true)
-}
-
-/// C: `Fmessage_or_box` — a dialog when the last event was not a
-/// keyboard event and `use-dialog-box` is set, else `message`.
-fn f_message_or_box(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let last = it.heap.intern("last-nonmenu-event");
-    let last = it.heap.symbol(last).value;
-    let use_dialog_box = it.heap.intern("use-dialog-box");
-    let use_dialog_box = it.heap.symbol(use_dialog_box).value;
-    if (last.is_nil() || last.is_cons()) && !use_dialog_box.is_nil() && use_dialog_box != Qunbound {
-        return f_message_box(it, a);
-    }
-    f_message(it, a)
-}
-
-/// C: `Fpropertize`.
-fn f_propertize(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let nargs = a.len();
-    // Number of args must be odd.
-    if nargs & 1 == 0 {
-        let n = LispObject::from_fixnum(nargs as i64);
-        return Err(it.xsignal2(Qwrong_number_of_arguments, Qpropertize, n));
-    }
-    it.check_string(a[0])?;
-    let string = it.fcopy_sequence(a[0])?;
-    let mut properties = Qnil;
-    let mut i = 1;
-    while i < nargs {
-        let inner = it.heap.cons(a[i + 1], properties);
-        properties = it.heap.cons(a[i], inner);
-        i += 2;
-    }
-    let len = LispObject::from_fixnum(it.heap.string(string).nchars() as i64);
-    if let Err(e) = it
-        .heap
-        .add_text_properties(string, LispObject::from_fixnum(0), len, properties)
-    {
-        return Err(it.text_prop_error(e));
-    }
-    Ok(string)
-}
-
-/// C: `Fchar_to_string`.
-fn f_char_to_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.char_to_string(a[0])
-}
-
-/// C: `Fbyte_to_string`.
-fn f_byte_to_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let b = it.check_fixnum(a[0])?;
-    if !(0..=255).contains(&b) {
-        return Err(it.error("Invalid byte"));
-    }
-    Ok(it.heap.make_unibyte_string(&[b as u8]))
-}
-
-/// C: `Fstring_to_char` — the first character, 0 for an empty string.
-fn f_string_to_char(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_string(a[0])?;
-    let s = it.heap.string(a[0]);
-    let c = if s.bytes().is_empty() {
-        0
-    } else if s.is_multibyte() {
-        string_char_and_length(s.bytes()).0
-    } else {
-        u32::from(s.bytes()[0])
-    };
-    Ok(LispObject::from_fixnum(i64::from(c)))
-}
-
-/// C: `Fngettext` — the placeholder implementation.
-fn f_ngettext(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (msgid, msgid_plural, n) = (a[0], a[1], a[2]);
-    it.check_string(msgid)?;
-    it.check_string(msgid_plural)?;
-    it.check_integer(n)?;
-    Ok(if n == LispObject::from_fixnum(1) {
-        msgid
-    } else {
-        msgid_plural
-    })
-}
-
-/// C: `Fchar_equal`. Case folding uses the ASCII range only until the
-/// case tables arrive (Phase 4); `case-fold-search` is a plain variable
-/// until buffer-locals (Phase 3).
-fn f_char_equal(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let c1 = it.check_character(a[0])?;
-    let c2 = it.check_character(a[1])?;
-    if c1 == c2 {
-        return Ok(Qt);
-    }
-    if it.var(Qcase_fold_search).is_nil() {
-        return Ok(Qnil);
-    }
-    let down = |c: u32| {
-        if (b'A' as u32..=b'Z' as u32).contains(&c) {
-            c + 32
-        } else {
-            c
+crate::defsubr! {
+    /// C: `Fmessage` — in batch mode the message goes to stderr.
+    S_MESSAGE = "message", min 1;
+    fn f_message(it, &rest a) -> EvalResult {
+        let fmt = a[0];
+        if fmt.is_nil() || (fmt.is_string() && it.heap.string(fmt).nbytes() == 0) {
+            // C: message1 (0).
+            it.message_to_stderr(None);
+            return Ok(fmt);
         }
-    };
-    Ok(if down(c1) == down(c2) { Qt } else { Qnil })
+        let val = it.styled_format(a, true)?;
+        // C: message3 — message_dolog (the *Messages* buffer) needs buffers;
+        // then message3_nolog unless inhibited.
+        if it.var(Qinhibit_message).is_nil() {
+            it.message_to_stderr(Some(val));
+        }
+        Ok(val)
+    }
 }
 
-/// C: `Ftext_quoting_style` (src/doc.c).
-fn f_text_quoting_style(it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(it.text_quoting_style())
+crate::defsubr! {
+    /// C: `Fmessage_box`. A nil format is `message1 (0)`; otherwise the
+    /// formatted text is handed to `x-popup-dialog`, which on the initial
+    /// (non-window) frame of a batch session shows nothing, and the text is
+    /// returned.
+    S_MESSAGE_BOX = "message-box", min 1;
+    fn f_message_box(it, &rest a) -> EvalResult {
+        if a[0].is_nil() {
+            it.message_to_stderr(None);
+            return Ok(Qnil);
+        }
+        it.styled_format(a, true)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fmessage_or_box` — a dialog when the last event was not a
+    /// keyboard event and `use-dialog-box` is set, else `message`.
+    S_MESSAGE_OR_BOX = "message-or-box", min 1;
+    fn f_message_or_box(it, &rest a) -> EvalResult {
+        let last = it.heap.intern("last-nonmenu-event");
+        let last = it.heap.symbol(last).value;
+        let use_dialog_box = it.heap.intern("use-dialog-box");
+        let use_dialog_box = it.heap.symbol(use_dialog_box).value;
+        if (last.is_nil() || last.is_cons()) && !use_dialog_box.is_nil() && use_dialog_box != Qunbound {
+            return f_message_box(it, a);
+        }
+        f_message(it, a)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fpropertize`.
+    S_PROPERTIZE = "propertize", min 1;
+    fn f_propertize(it, &rest a) -> EvalResult {
+        let nargs = a.len();
+        // Number of args must be odd.
+        if nargs & 1 == 0 {
+            let n = LispObject::from_fixnum(nargs as i64);
+            return Err(it.xsignal2(Qwrong_number_of_arguments, Qpropertize, n));
+        }
+        it.check_string(a[0])?;
+        let string = it.fcopy_sequence(a[0])?;
+        let mut properties = Qnil;
+        let mut i = 1;
+        while i < nargs {
+            let inner = it.heap.cons(a[i + 1], properties);
+            properties = it.heap.cons(a[i], inner);
+            i += 2;
+        }
+        let len = LispObject::from_fixnum(it.heap.string(string).nchars() as i64);
+        if let Err(e) = it
+            .heap
+            .add_text_properties(string, LispObject::from_fixnum(0), len, properties)
+        {
+            return Err(it.text_prop_error(e));
+        }
+        Ok(string)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fchar_to_string`.
+    S_CHAR_TO_STRING = "char-to-string", min 1;
+    fn f_char_to_string(it, character) -> EvalResult {
+        it.char_to_string(character)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fbyte_to_string`.
+    S_BYTE_TO_STRING = "byte-to-string", min 1;
+    fn f_byte_to_string(it, byte) -> EvalResult {
+        let b = it.check_fixnum(byte)?;
+        if !(0..=255).contains(&b) {
+            return Err(it.error("Invalid byte"));
+        }
+        Ok(it.heap.make_unibyte_string(&[b as u8]))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fstring_to_char` — the first character, 0 for an empty string.
+    S_STRING_TO_CHAR = "string-to-char", min 1;
+    fn f_string_to_char(it, string) -> EvalResult {
+        it.check_string(string)?;
+        let s = it.heap.string(string);
+        let c = if s.bytes().is_empty() {
+            0
+        } else if s.is_multibyte() {
+            string_char_and_length(s.bytes()).0
+        } else {
+            u32::from(s.bytes()[0])
+        };
+        Ok(LispObject::from_fixnum(i64::from(c)))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fngettext` — the placeholder implementation.
+    S_NGETTEXT = "ngettext", min 3;
+    fn f_ngettext(it, msgid, msgid_plural, n) -> EvalResult {
+        it.check_string(msgid)?;
+        it.check_string(msgid_plural)?;
+        it.check_integer(n)?;
+        Ok(if n == LispObject::from_fixnum(1) {
+            msgid
+        } else {
+            msgid_plural
+        })
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fchar_equal`. Case folding uses the ASCII range only until the
+    /// case tables arrive (Phase 4); `case-fold-search` is a plain variable
+    /// until buffer-locals (Phase 3).
+    S_CHAR_EQUAL = "char-equal", min 2;
+    fn f_char_equal(it, arg0, arg1) -> EvalResult {
+        let c1 = it.check_character(arg0)?;
+        let c2 = it.check_character(arg1)?;
+        if c1 == c2 {
+            return Ok(Qt);
+        }
+        if it.var(Qcase_fold_search).is_nil() {
+            return Ok(Qnil);
+        }
+        let down = |c: u32| {
+            if (b'A' as u32..=b'Z' as u32).contains(&c) {
+                c + 32
+            } else {
+                c
+            }
+        };
+        Ok(if down(c1) == down(c2) { Qt } else { Qnil })
+    }
+}
+
+crate::defsubr! {
+    /// C: `Ftext_quoting_style` (src/doc.c).
+    S_TEXT_QUOTING_STYLE = "text-quoting-style", min 0;
+    fn f_text_quoting_style(it) -> EvalResult {
+        Ok(it.text_quoting_style())
+    }
 }
 
 /// C: the ported part of `syms_of_editfns` (+ `syms_of_doc` for the
@@ -1005,16 +1040,18 @@ pub fn syms_of_editfns(it: &mut Interp) {
     let v = it.heap.intern("use-dialog-box");
     it.defvar_bool(v, true);
 
-    it.defsubr("format", 1, MANY, f_format);
-    it.defsubr("format-message", 1, MANY, f_format_message);
-    it.defsubr("message", 1, MANY, f_message);
-    it.defsubr("message-box", 1, MANY, f_message_box);
-    it.defsubr("message-or-box", 1, MANY, f_message_or_box);
-    it.defsubr("propertize", 1, MANY, f_propertize);
-    it.defsubr("char-to-string", 1, 1, f_char_to_string);
-    it.defsubr("byte-to-string", 1, 1, f_byte_to_string);
-    it.defsubr("string-to-char", 1, 1, f_string_to_char);
-    it.defsubr("ngettext", 3, 3, f_ngettext);
-    it.defsubr("char-equal", 2, 2, f_char_equal);
-    it.defsubr("text-quoting-style", 0, 0, f_text_quoting_style);
+    it.register_subrs(&[
+        S_FORMAT,
+        S_FORMAT_MESSAGE,
+        S_MESSAGE,
+        S_MESSAGE_BOX,
+        S_MESSAGE_OR_BOX,
+        S_PROPERTIZE,
+        S_CHAR_TO_STRING,
+        S_BYTE_TO_STRING,
+        S_STRING_TO_CHAR,
+        S_NGETTEXT,
+        S_CHAR_EQUAL,
+        S_TEXT_QUOTING_STYLE,
+    ]);
 }

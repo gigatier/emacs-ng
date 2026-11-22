@@ -1056,20 +1056,23 @@ fn combine_after_change_execute_1(it: &mut Interp, val: LispObject) {
     it.set_var(Qcombine_after_change_calls, val);
 }
 
-/// C: `Fcombine_after_change_execute`.
-fn f_combine_after_change_execute(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let list = it.global(g().combine_after_change_list);
-    if list.is_nil() {
-        return Ok(Qnil);
+eval::defsubr! {
+    /// C: `Fcombine_after_change_execute`.
+    S_COMBINE_AFTER_CHANGE_EXECUTE = "combine-after-change-execute", min 0;
+    fn f_combine_after_change_execute(it) -> eval::EvalResult {
+        let list = it.global(g().combine_after_change_list);
+        if list.is_nil() {
+            return Ok(Qnil);
+        }
+        // It is rare for combine_after_change_buffer to be invalid, but
+        // possible.
+        let cbuf = it.global(g().combine_after_change_buffer);
+        if !it.heap.is_live_buffer(cbuf) {
+            it.set_global(g().combine_after_change_list, Qnil);
+            return Ok(Qnil);
+        }
+        it.with_unwind(|it| combine_after_change_execute_body(it, cbuf, list))
     }
-    // It is rare for combine_after_change_buffer to be invalid, but
-    // possible.
-    let cbuf = it.global(g().combine_after_change_buffer);
-    if !it.heap.is_live_buffer(cbuf) {
-        it.set_global(g().combine_after_change_list, Qnil);
-        return Ok(Qnil);
-    }
-    it.with_unwind(|it| combine_after_change_execute_body(it, cbuf, list))
 }
 
 fn combine_after_change_execute_body(
@@ -1138,10 +1141,5 @@ fn combine_after_change_execute_body(
 pub fn syms_of_insdel(it: &mut Interp) {
     it.defvar_lisp(Qcombine_after_change_calls, Qnil);
     it.defvar_bool(Qinhibit_modification_hooks, false);
-    it.defsubr(
-        "combine-after-change-execute",
-        0,
-        0,
-        f_combine_after_change_execute,
-    );
+    it.register_subrs(&[S_COMBINE_AFTER_CHANGE_EXECUTE]);
 }

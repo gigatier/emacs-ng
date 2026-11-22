@@ -353,27 +353,33 @@ fn lexical_binding_cookie(src: &str) -> bool {
     false
 }
 
-fn f_read_from_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.read_from_string(a[0], a[1], a[2])
+crate::defsubr! {
+    S_READ_FROM_STRING = "read-from-string", min 1;
+    fn f_read_from_string(it, string, start, end) -> EvalResult {
+        it.read_from_string(string, start, end)
+    }
 }
 
-/// C: `Fread` — string and buffer streams (markers, functions and stdin
-/// are later slices).
-fn f_read(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let mut stream = a[0];
-    if stream.is_nil() {
-        stream = it.var(Qstandard_input);
+crate::defsubr! {
+    /// C: `Fread` — string and buffer streams (markers, functions and stdin
+    /// are later slices).
+    S_READ = "read", min 0;
+    fn f_read(it, arg0) -> EvalResult {
+        let mut stream = arg0;
+        if stream.is_nil() {
+            stream = it.var(Qstandard_input);
+        }
+        if stream.is_string() {
+            let r = it.read_from_string(stream, Qnil, Qnil)?;
+            return Ok(it.heap.car(r));
+        }
+        if it.heap.is_buffer(stream) {
+            return it.read_from_buffer(stream);
+        }
+        Err(it.error(
+            "`read' from this stream is not available yet (markers/functions: Phase 3; stdin: Phase 7)",
+        ))
     }
-    if stream.is_string() {
-        let r = it.read_from_string(stream, Qnil, Qnil)?;
-        return Ok(it.heap.car(r));
-    }
-    if it.heap.is_buffer(stream) {
-        return it.read_from_buffer(stream);
-    }
-    Err(it.error(
-        "`read' from this stream is not available yet (markers/functions: Phase 3; stdin: Phase 7)",
-    ))
 }
 
 fn check_obarray(it: &mut Interp, obarray: LispObject) -> Result<LispObject, Unwind> {
@@ -393,101 +399,120 @@ fn check_obarray(it: &mut Interp, obarray: LispObject) -> Result<LispObject, Unw
     Err(it.wrong_type_argument(p, obarray))
 }
 
-fn f_intern(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let string = a[0];
-    let obarray = check_obarray(it, a[1])?;
-    it.check_string(string)?;
-    let (bytes, nchars, multibyte) = {
-        let s = it.heap.string(string);
-        (s.bytes().to_vec(), s.nchars(), s.is_multibyte())
-    };
-    Ok(it.heap.intern_bytes_in(obarray, &bytes, nchars, multibyte))
-}
-
-fn f_intern_soft(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let name = a[0];
-    let obarray = check_obarray(it, a[1])?;
-    let string = if name.is_symbol() {
-        it.heap.symbol(name).name
-    } else {
-        it.check_string(name)?;
-        name
-    };
-    let (bytes, nchars) = {
-        let s = it.heap.string(string);
-        (s.bytes().to_vec(), s.nchars())
-    };
-    match it.heap.oblookup_in(obarray, &bytes, nchars) {
-        ObLookup::Found { symbol, .. } => {
-            if name.is_symbol() && symbol != name {
-                Ok(Qnil)
-            } else {
-                Ok(symbol)
-            }
-        }
-        ObLookup::NotFound { .. } => Ok(Qnil),
-    }
-}
-
-fn f_unintern(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let name = a[0];
-    let obarray = check_obarray(it, a[1])?;
-    if !name.is_symbol() {
-        it.check_string(name)?;
-    }
-    Ok(if it.heap.unintern(name, obarray) {
-        Qt
-    } else {
-        Qnil
-    })
-}
-
-fn f_mapatoms(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let function = a[0];
-    let obarray = check_obarray(it, a[1])?;
-    let symbols = it.heap.obarray_symbols(obarray);
-    for s in symbols {
-        it.call1(function, s)?;
-    }
-    Ok(Qnil)
-}
-
-fn f_obarray_make(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let size = a[0];
-    let bits = if size.is_nil() {
-        OBARRAY_DEFAULT_BITS
-    } else {
-        let n = it.check_fixnat(size)?;
-        // C: elogb (n) + 1, capped at obarray_max_bits.
-        let mut bits = if n <= 1 {
-            1
-        } else {
-            64 - (n as u64).leading_zeros()
+crate::defsubr! {
+    S_INTERN = "intern", min 1;
+    fn f_intern(it, string, arg1) -> EvalResult {
+        let obarray = check_obarray(it, arg1)?;
+        it.check_string(string)?;
+        let (bytes, nchars, multibyte) = {
+            let s = it.heap.string(string);
+            (s.bytes().to_vec(), s.nchars(), s.is_multibyte())
         };
-        if bits > OBARRAY_MAX_BITS {
-            bits = OBARRAY_MAX_BITS;
-        }
-        bits
-    };
-    Ok(it.heap.make_obarray(bits))
-}
-
-fn f_obarrayp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(if it.heap.is_obarray(a[0]) { Qt } else { Qnil })
-}
-
-fn f_internal_obarray_buckets(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let obarray = check_obarray(it, a[0])?;
-    let buckets = it.heap.obarray_buckets(obarray);
-    let mut lists = Vec::with_capacity(buckets.len());
-    for b in buckets {
-        lists.push(it.heap.list(&b));
+        Ok(it.heap.intern_bytes_in(obarray, &bytes, nchars, multibyte))
     }
-    Ok(it.heap.list(&lists))
 }
 
-fn f_load(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.load(a[0], a[1], a[2], a[3], a[4])
+crate::defsubr! {
+    S_INTERN_SOFT = "intern-soft", min 1;
+    fn f_intern_soft(it, name, arg1) -> EvalResult {
+        let obarray = check_obarray(it, arg1)?;
+        let string = if name.is_symbol() {
+            it.heap.symbol(name).name
+        } else {
+            it.check_string(name)?;
+            name
+        };
+        let (bytes, nchars) = {
+            let s = it.heap.string(string);
+            (s.bytes().to_vec(), s.nchars())
+        };
+        match it.heap.oblookup_in(obarray, &bytes, nchars) {
+            ObLookup::Found { symbol, .. } => {
+                if name.is_symbol() && symbol != name {
+                    Ok(Qnil)
+                } else {
+                    Ok(symbol)
+                }
+            }
+            ObLookup::NotFound { .. } => Ok(Qnil),
+        }
+    }
+}
+
+crate::defsubr! {
+    S_UNINTERN = "unintern", min 2;
+    fn f_unintern(it, name, arg1) -> EvalResult {
+        let obarray = check_obarray(it, arg1)?;
+        if !name.is_symbol() {
+            it.check_string(name)?;
+        }
+        Ok(if it.heap.unintern(name, obarray) {
+            Qt
+        } else {
+            Qnil
+        })
+    }
+}
+
+crate::defsubr! {
+    S_MAPATOMS = "mapatoms", min 1;
+    fn f_mapatoms(it, function, arg1) -> EvalResult {
+        let obarray = check_obarray(it, arg1)?;
+        let symbols = it.heap.obarray_symbols(obarray);
+        for s in symbols {
+            it.call1(function, s)?;
+        }
+        Ok(Qnil)
+    }
+}
+
+crate::defsubr! {
+    S_OBARRAY_MAKE = "obarray-make", min 0;
+    fn f_obarray_make(it, size) -> EvalResult {
+        let bits = if size.is_nil() {
+            OBARRAY_DEFAULT_BITS
+        } else {
+            let n = it.check_fixnat(size)?;
+            // C: elogb (n) + 1, capped at obarray_max_bits.
+            let mut bits = if n <= 1 {
+                1
+            } else {
+                64 - (n as u64).leading_zeros()
+            };
+            if bits > OBARRAY_MAX_BITS {
+                bits = OBARRAY_MAX_BITS;
+            }
+            bits
+        };
+        Ok(it.heap.make_obarray(bits))
+    }
+}
+
+crate::defsubr! {
+    S_OBARRAYP = "obarrayp", min 1;
+    fn f_obarrayp(it, object) -> EvalResult {
+        Ok(if it.heap.is_obarray(object) { Qt } else { Qnil })
+    }
+}
+
+crate::defsubr! {
+    S_INTERNAL_OBARRAY_BUCKETS = "internal--obarray-buckets", min 1;
+    fn f_internal_obarray_buckets(it, arg0) -> EvalResult {
+        let obarray = check_obarray(it, arg0)?;
+        let buckets = it.heap.obarray_buckets(obarray);
+        let mut lists = Vec::with_capacity(buckets.len());
+        for b in buckets {
+            lists.push(it.heap.list(&b));
+        }
+        Ok(it.heap.list(&lists))
+    }
+}
+
+crate::defsubr! {
+    S_LOAD = "load", min 1;
+    fn f_load(it, file, noerror, nomessage, nosuffix, must_suffix) -> EvalResult {
+        it.load(file, noerror, nomessage, nosuffix, must_suffix)
+    }
 }
 
 /// C: `syms_of_lread` (ported subset).
@@ -519,50 +544,53 @@ pub fn syms_of_lread(it: &mut Interp) {
     let msg = it.heap.make_string("File is missing");
     let _ = it.fput(fm, Qerror_message, msg);
 
-    it.defsubr("read", 0, 1, f_read);
-    it.defsubr("read-from-string", 1, 3, f_read_from_string);
-    it.defsubr("intern", 1, 2, f_intern);
-    it.defsubr("intern-soft", 1, 2, f_intern_soft);
-    it.defsubr("unintern", 2, 2, f_unintern);
-    it.defsubr("mapatoms", 1, 2, f_mapatoms);
-    it.defsubr("obarray-make", 0, 1, f_obarray_make);
-    it.defsubr("obarrayp", 1, 1, f_obarrayp);
-    it.defsubr(
-        "internal--obarray-buckets",
-        1,
-        1,
-        f_internal_obarray_buckets,
-    );
-    it.defsubr("load", 1, 5, f_load);
+    it.register_subrs(&[
+        S_READ,
+        S_READ_FROM_STRING,
+        S_INTERN,
+        S_INTERN_SOFT,
+        S_UNINTERN,
+        S_MAPATOMS,
+        S_OBARRAY_MAKE,
+        S_OBARRAYP,
+        S_INTERNAL_OBARRAY_BUCKETS,
+        S_LOAD,
+    ]);
 }
 
-/// C: `Fobarray_clear`.
-fn f_obarray_clear(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let obarray = check_obarray(it, a[0])?;
-    it.heap.obarray_clear(obarray);
-    Ok(Qnil)
-}
-
-/// C: `Fget_load_suffixes` — `load-suffixes` crossed with
-/// `load-file-rep-suffixes`.
-fn f_get_load_suffixes(it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    let mut lst = Qnil;
-    let mut suffixes = it.var(Qload_suffixes);
-    let mut sit = TailIter::new(suffixes);
-    while let Some(tail) = sit.step(&it.heap) {
-        let suffix = it.heap.car(tail);
-        let exts = it.var(Qload_file_rep_suffixes);
-        let mut eit = TailIter::new(exts);
-        while let Some(etail) = eit.step(&it.heap) {
-            let ext = it.heap.car(etail);
-            let joined = it.concat_to_string(&[suffix, ext])?;
-            lst = it.heap.cons(joined, lst);
-        }
-        it.for_each_tail_end(&eit, exts)?;
-        suffixes = tail;
+crate::defsubr! {
+    /// C: `Fobarray_clear`.
+    S_OBARRAY_CLEAR = "obarray-clear", min 1;
+    fn f_obarray_clear(it, arg0) -> EvalResult {
+        let obarray = check_obarray(it, arg0)?;
+        it.heap.obarray_clear(obarray);
+        Ok(Qnil)
     }
-    it.for_each_tail_end(&sit, suffixes)?;
-    it.fnreverse(lst)
+}
+
+crate::defsubr! {
+    /// C: `Fget_load_suffixes` — `load-suffixes` crossed with
+    /// `load-file-rep-suffixes`.
+    S_GET_LOAD_SUFFIXES = "get-load-suffixes", min 0;
+    fn f_get_load_suffixes(it) -> EvalResult {
+        let mut lst = Qnil;
+        let mut suffixes = it.var(Qload_suffixes);
+        let mut sit = TailIter::new(suffixes);
+        while let Some(tail) = sit.step(&it.heap) {
+            let suffix = it.heap.car(tail);
+            let exts = it.var(Qload_file_rep_suffixes);
+            let mut eit = TailIter::new(exts);
+            while let Some(etail) = eit.step(&it.heap) {
+                let ext = it.heap.car(etail);
+                let joined = it.concat_to_string(&[suffix, ext])?;
+                lst = it.heap.cons(joined, lst);
+            }
+            it.for_each_tail_end(&eit, exts)?;
+            suffixes = tail;
+        }
+        it.for_each_tail_end(&sit, suffixes)?;
+        it.fnreverse(lst)
+    }
 }
 
 /// C: the remaining `syms_of_lread` DEFUNs and variables.
@@ -577,6 +605,5 @@ pub fn syms_of_lread_2(it: &mut Interp) {
     let empty = it.heap.make_unibyte_string(b"");
     let reps = it.heap.list(&[empty]);
     it.defvar_lisp(Qload_file_rep_suffixes, reps);
-    it.defsubr("obarray-clear", 1, 1, f_obarray_clear);
-    it.defsubr("get-load-suffixes", 0, 0, f_get_load_suffixes);
+    it.register_subrs(&[S_OBARRAY_CLEAR, S_GET_LOAD_SUFFIXES]);
 }

@@ -1376,22 +1376,34 @@ fn bool_to_lisp(b: bool) -> LispObject {
 // DEFUN wrappers.
 // --------------------------------------------------------------------
 
-fn f_identity(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(a[0])
-}
-fn f_length(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.flength(a[0])
-}
-fn f_safe_length(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let mut len = 0i64;
-    let mut iter = TailIter::new(a[0]);
-    while iter.step(&it.heap).is_some() {
-        len += 1;
+crate::defsubr! {
+    S_IDENTITY = "identity", min 1;
+    fn f_identity(_it, argument) -> EvalResult {
+        Ok(argument)
     }
-    Ok(LispObject::from_fixnum(len))
 }
-fn f_proper_list_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(it.proper_list_p(a[0]))
+crate::defsubr! {
+    S_LENGTH = "length", min 1;
+    fn f_length(it, sequence) -> EvalResult {
+        it.flength(sequence)
+    }
+}
+crate::defsubr! {
+    S_SAFE_LENGTH = "safe-length", min 1;
+    fn f_safe_length(it, list) -> EvalResult {
+        let mut len = 0i64;
+        let mut iter = TailIter::new(list);
+        while iter.step(&it.heap).is_some() {
+            len += 1;
+        }
+        Ok(LispObject::from_fixnum(len))
+    }
+}
+crate::defsubr! {
+    S_PROPER_LIST_P = "proper-list-p", min 1;
+    fn f_proper_list_p(it, object) -> EvalResult {
+        Ok(it.proper_list_p(object))
+    }
 }
 /// C: `length_internal`, src/fns.c — count down LEN over the conses of
 /// SEQUENCE; -1 if the list has at least LEN conses. A short LEN uses a
@@ -1422,462 +1434,595 @@ fn length_internal(it: &mut Interp, sequence: LispObject, len: i64) -> Result<i6
     }
     Ok(len)
 }
-fn f_length_less(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (sequence, length) = (a[0], a[1]);
-    let len = it.check_fixnum(length)?;
-    if sequence.is_cons() {
-        Ok(bool_to_lisp(length_internal(it, sequence, len)? != -1))
-    } else {
-        Ok(bool_to_lisp(it.flength(sequence)?.xfixnum() < len))
-    }
-}
-fn f_length_greater(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (sequence, length) = (a[0], a[1]);
-    let len = it.check_fixnum(length)?;
-    if sequence.is_cons() {
-        Ok(bool_to_lisp(length_internal(it, sequence, len + 1)? == -1))
-    } else {
-        Ok(bool_to_lisp(it.flength(sequence)?.xfixnum() > len))
-    }
-}
-fn f_length_equal(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (sequence, length) = (a[0], a[1]);
-    let len = it.check_fixnum(length)?;
-    if len < 0 {
-        return Ok(Qnil);
-    }
-    if sequence.is_cons() {
-        Ok(bool_to_lisp(length_internal(it, sequence, len + 1)? == 1))
-    } else {
-        Ok(bool_to_lisp(it.flength(sequence)?.xfixnum() == len))
-    }
-}
-fn f_string_bytes(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_string(a[0])?;
-    Ok(LispObject::from_fixnum(it.heap.string(a[0]).nbytes() as i64))
-}
-fn f_string_equal(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.string_equal(a[0], a[1])
-}
-fn f_string_lessp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.string_lessp(a[0], a[1])
-}
-fn f_append(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    if a.is_empty() {
-        return Ok(Qnil);
-    }
-    let last = a[a.len() - 1];
-    it.concat_to_list(&a[..a.len() - 1], last)
-}
-fn f_concat(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.concat_to_string(a)
-}
-fn f_vconcat(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.concat_to_vector(a)
-}
-fn f_copy_sequence(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fcopy_sequence(a[0])
-}
-fn f_copy_alist(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let alist = a[0];
-    it.check_list(alist)?;
-    if alist.is_nil() {
-        return Ok(alist);
-    }
-    let mut elems = Vec::new();
-    it.sequence_elements(alist, &mut elems)?;
-    let mut copied = Vec::with_capacity(elems.len());
-    for e in elems {
-        if e.is_cons() {
-            let (car, cdr) = (it.heap.car(e), it.heap.cdr(e));
-            copied.push(it.heap.cons(car, cdr));
+crate::defsubr! {
+    S_LENGTH_LESS = "length<", min 2;
+    fn f_length_less(it, sequence, length) -> EvalResult {
+        let len = it.check_fixnum(length)?;
+        if sequence.is_cons() {
+            Ok(bool_to_lisp(length_internal(it, sequence, len)? != -1))
         } else {
-            copied.push(e);
+            Ok(bool_to_lisp(it.flength(sequence)?.xfixnum() < len))
         }
     }
-    Ok(it.heap.list(&copied))
 }
-fn f_substring(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fsubstring(a[0], a[1], a[2])
+crate::defsubr! {
+    S_LENGTH_GREATER = "length>", min 2;
+    fn f_length_greater(it, sequence, length) -> EvalResult {
+        let len = it.check_fixnum(length)?;
+        if sequence.is_cons() {
+            Ok(bool_to_lisp(length_internal(it, sequence, len + 1)? == -1))
+        } else {
+            Ok(bool_to_lisp(it.flength(sequence)?.xfixnum() > len))
+        }
+    }
 }
-fn f_substring_no_properties(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let r = it.fsubstring(a[0], a[1], a[2])?;
-    if r.is_string() {
-        let (bytes, nchars, multibyte) = {
-            let s = it.heap.string(r);
-            (s.bytes().to_vec(), s.nchars(), s.is_multibyte())
+crate::defsubr! {
+    S_LENGTH_EQUAL = "length=", min 2;
+    fn f_length_equal(it, sequence, length) -> EvalResult {
+        let len = it.check_fixnum(length)?;
+        if len < 0 {
+            return Ok(Qnil);
+        }
+        if sequence.is_cons() {
+            Ok(bool_to_lisp(length_internal(it, sequence, len + 1)? == 1))
+        } else {
+            Ok(bool_to_lisp(it.flength(sequence)?.xfixnum() == len))
+        }
+    }
+}
+crate::defsubr! {
+    S_STRING_BYTES = "string-bytes", min 1;
+    fn f_string_bytes(it, string) -> EvalResult {
+        it.check_string(string)?;
+        Ok(LispObject::from_fixnum(it.heap.string(string).nbytes() as i64))
+    }
+}
+crate::defsubr! {
+    S_STRING_EQUAL = "string-equal", min 2;
+    fn f_string_equal(it, s1, s2) -> EvalResult {
+        it.string_equal(s1, s2)
+    }
+}
+crate::defsubr! {
+    S_STRING_LESSP = "string-lessp", min 2;
+    fn f_string_lessp(it, string1, string2) -> EvalResult {
+        it.string_lessp(string1, string2)
+    }
+}
+crate::defsubr! {
+    S_APPEND = "append", min 0;
+    fn f_append(it, &rest a) -> EvalResult {
+        if a.is_empty() {
+            return Ok(Qnil);
+        }
+        let last = a[a.len() - 1];
+        it.concat_to_list(&a[..a.len() - 1], last)
+    }
+}
+crate::defsubr! {
+    S_CONCAT = "concat", min 0;
+    fn f_concat(it, &rest a) -> EvalResult {
+        it.concat_to_string(a)
+    }
+}
+crate::defsubr! {
+    S_VCONCAT = "vconcat", min 0;
+    fn f_vconcat(it, &rest a) -> EvalResult {
+        it.concat_to_vector(a)
+    }
+}
+crate::defsubr! {
+    S_COPY_SEQUENCE = "copy-sequence", min 1;
+    fn f_copy_sequence(it, arg) -> EvalResult {
+        it.fcopy_sequence(arg)
+    }
+}
+crate::defsubr! {
+    S_COPY_ALIST = "copy-alist", min 1;
+    fn f_copy_alist(it, alist) -> EvalResult {
+        it.check_list(alist)?;
+        if alist.is_nil() {
+            return Ok(alist);
+        }
+        let mut elems = Vec::new();
+        it.sequence_elements(alist, &mut elems)?;
+        let mut copied = Vec::with_capacity(elems.len());
+        for e in elems {
+            if e.is_cons() {
+                let (car, cdr) = (it.heap.car(e), it.heap.cdr(e));
+                copied.push(it.heap.cons(car, cdr));
+            } else {
+                copied.push(e);
+            }
+        }
+        Ok(it.heap.list(&copied))
+    }
+}
+crate::defsubr! {
+    S_SUBSTRING = "substring", min 1;
+    fn f_substring(it, string, from, to) -> EvalResult {
+        it.fsubstring(string, from, to)
+    }
+}
+crate::defsubr! {
+    S_SUBSTRING_NO_PROPERTIES = "substring-no-properties", min 1;
+    fn f_substring_no_properties(it, string, from, to) -> EvalResult {
+        let r = it.fsubstring(string, from, to)?;
+        if r.is_string() {
+            let (bytes, nchars, multibyte) = {
+                let s = it.heap.string(r);
+                (s.bytes().to_vec(), s.nchars(), s.is_multibyte())
+            };
+            return Ok(it.heap.make_specified_string(&bytes, nchars, multibyte));
+        }
+        Ok(r)
+    }
+}
+crate::defsubr! {
+    /// C: `Ftake`.
+    S_TAKE = "take", min 2;
+    fn f_take(it, n, list) -> EvalResult {
+        let mut list = list;
+        let Some(mut m) = n.as_fixnum() else {
+            return Err(it.wrong_type_argument(Qintegerp, n));
         };
-        return Ok(it.heap.make_specified_string(&bytes, nchars, multibyte));
-    }
-    Ok(r)
-}
-/// C: `Ftake`.
-fn f_take(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (n, mut list) = (a[0], a[1]);
-    let Some(mut m) = n.as_fixnum() else {
-        return Err(it.wrong_type_argument(Qintegerp, n));
-    };
-    if m <= 0 {
-        return Ok(Qnil);
-    }
-    it.check_list(list)?;
-    if list.is_nil() {
-        return Ok(Qnil);
-    }
-    let mut elems = vec![it.heap.car(list)];
-    m -= 1;
-    list = it.heap.cdr(list);
-    while m > 0 && list.is_cons() {
-        elems.push(it.heap.car(list));
+        if m <= 0 {
+            return Ok(Qnil);
+        }
+        it.check_list(list)?;
+        if list.is_nil() {
+            return Ok(Qnil);
+        }
+        let mut elems = vec![it.heap.car(list)];
         m -= 1;
         list = it.heap.cdr(list);
-    }
-    if m > 0 && !list.is_nil() {
-        return Err(it.wrong_type_argument(Qlistp, list));
-    }
-    Ok(it.heap.list(&elems))
-}
-/// C: `Fntake`.
-fn f_ntake(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (n, list) = (a[0], a[1]);
-    let Some(mut m) = n.as_fixnum() else {
-        return Err(it.wrong_type_argument(Qintegerp, n));
-    };
-    if m <= 0 {
-        return Ok(Qnil);
-    }
-    it.check_list(list)?;
-    let mut tail = list;
-    m -= 1;
-    while m > 0 && tail.is_cons() {
-        tail = it.heap.cdr(tail);
-        m -= 1;
-    }
-    if tail.is_cons() {
-        it.heap.set_cdr(tail, Qnil);
-    } else if !tail.is_nil() {
-        return Err(it.wrong_type_argument(Qlistp, list));
-    }
-    Ok(list)
-}
-fn f_nthcdr(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fnthcdr_obj(a[0], a[1])
-}
-fn f_nth(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fnth_obj(a[0], a[1])
-}
-/// C: `Felt`.
-fn f_elt(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (sequence, n) = (a[0], a[1]);
-    if sequence.is_cons() || sequence.is_nil() {
-        return it.fnth_obj(n, sequence);
-    }
-    if !it.arrayp(sequence) {
-        return Err(it.wrong_type_argument(Qsequencep, sequence));
-    }
-    it.faref(sequence, n)
-}
-fn f_member(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fmember(a[0], a[1])
-}
-fn f_memq(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fmemq(a[0], a[1])
-}
-fn f_memql(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fmemql(a[0], a[1])
-}
-fn f_assq(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fassq(a[0], a[1])
-}
-fn f_assoc(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fassoc(a[0], a[1], a[2])
-}
-fn f_rassq(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.frassq(a[0], a[1])
-}
-fn f_rassoc(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.frassoc(a[0], a[1])
-}
-fn f_delq(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fdelq(a[0], a[1])
-}
-fn f_delete(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fdelete(a[0], a[1])
-}
-fn f_nreverse(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fnreverse(a[0])
-}
-fn f_reverse(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.freverse(a[0])
-}
-/// C: `Fsort` (src/sort.c): `(sort SEQ &key key lessp reverse in-place)`
-/// or the old `(sort SEQ PREDICATE)` form.
-fn f_sort(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let seq = a[0];
-    let (mut key, mut lessp, mut reverse, mut inplace) = (Qnil, Qnil, Qnil, Qnil);
-    if a.len() == 2 {
-        // Old-style (sort SEQ PREDICATE): in-place, destructive.
-        lessp = a[1];
-        inplace = Qt;
-    } else {
-        let rest = &a[1..];
-        if !rest.len().is_multiple_of(2) {
-            return Err(it.error("Invalid argument list"));
+        while m > 0 && list.is_cons() {
+            elems.push(it.heap.car(list));
+            m -= 1;
+            list = it.heap.cdr(list);
         }
-        let kkey = it.heap.intern(":key");
-        let klessp = it.heap.intern(":lessp");
-        let kreverse = it.heap.intern(":reverse");
-        let kinplace = it.heap.intern(":in-place");
-        let mut i = 0;
-        while i < rest.len() {
-            let (k, v) = (rest[i], rest[i + 1]);
-            if k == kkey {
-                key = v;
-            } else if k == klessp {
-                lessp = v;
-            } else if k == kreverse {
-                reverse = v;
-            } else if k == kinplace {
-                inplace = v;
-            } else {
-                return Err(it.signal_error("Invalid keyword argument", k));
-            }
-            i += 2;
+        if m > 0 && !list.is_nil() {
+            return Err(it.wrong_type_argument(Qlistp, list));
         }
+        Ok(it.heap.list(&elems))
     }
-    let mut items = Vec::new();
-    if seq.is_nil() {
-        return Ok(Qnil);
-    }
-    if !(seq.is_cons() || it.heap.is_plain_vector(seq)) {
-        let pred = it.heap.intern("list-or-vector-p");
-        return Err(it.wrong_type_argument(pred, seq));
-    }
-    it.sequence_elements(seq, &mut items)?;
-    it.with_root(seq, |it| {
-        it.sort_vec(&mut items, lessp, key, !reverse.is_nil())
-    })?;
-    if seq.is_cons() {
-        if !inplace.is_nil() {
-            let mut tail = seq;
-            for &x in &items {
-                it.heap.set_car(tail, x);
-                tail = it.heap.cdr(tail);
-            }
-            Ok(seq)
-        } else {
-            Ok(it.heap.list(&items))
-        }
-    } else {
-        let target = if !inplace.is_nil() {
-            seq
-        } else {
-            it.heap.make_vector(items.len(), Qnil)
+}
+crate::defsubr! {
+    /// C: `Fntake`.
+    S_NTAKE = "ntake", min 2;
+    fn f_ntake(it, n, list) -> EvalResult {
+        let Some(mut m) = n.as_fixnum() else {
+            return Err(it.wrong_type_argument(Qintegerp, n));
         };
-        for (i, &x) in items.iter().enumerate() {
-            it.heap.vector_set(target, i, x);
+        if m <= 0 {
+            return Ok(Qnil);
         }
-        Ok(target)
+        it.check_list(list)?;
+        let mut tail = list;
+        m -= 1;
+        while m > 0 && tail.is_cons() {
+            tail = it.heap.cdr(tail);
+            m -= 1;
+        }
+        if tail.is_cons() {
+            it.heap.set_cdr(tail, Qnil);
+        } else if !tail.is_nil() {
+            return Err(it.wrong_type_argument(Qlistp, list));
+        }
+        Ok(list)
+    }
+}
+crate::defsubr! {
+    S_NTHCDR = "nthcdr", min 2;
+    fn f_nthcdr(it, n, list) -> EvalResult {
+        it.fnthcdr_obj(n, list)
+    }
+}
+crate::defsubr! {
+    S_NTH = "nth", min 2;
+    fn f_nth(it, n, list) -> EvalResult {
+        it.fnth_obj(n, list)
+    }
+}
+crate::defsubr! {
+    /// C: `Felt`.
+    S_ELT = "elt", min 2;
+    fn f_elt(it, sequence, n) -> EvalResult {
+        if sequence.is_cons() || sequence.is_nil() {
+            return it.fnth_obj(n, sequence);
+        }
+        if !it.arrayp(sequence) {
+            return Err(it.wrong_type_argument(Qsequencep, sequence));
+        }
+        it.faref(sequence, n)
+    }
+}
+crate::defsubr! {
+    S_MEMBER = "member", min 2;
+    fn f_member(it, elt, list) -> EvalResult {
+        it.fmember(elt, list)
+    }
+}
+crate::defsubr! {
+    S_MEMQ = "memq", min 2;
+    fn f_memq(it, elt, list) -> EvalResult {
+        it.fmemq(elt, list)
+    }
+}
+crate::defsubr! {
+    S_MEMQL = "memql", min 2;
+    fn f_memql(it, elt, list) -> EvalResult {
+        it.fmemql(elt, list)
+    }
+}
+crate::defsubr! {
+    S_ASSQ = "assq", min 2;
+    fn f_assq(it, key, alist) -> EvalResult {
+        it.fassq(key, alist)
+    }
+}
+crate::defsubr! {
+    S_ASSOC = "assoc", min 2;
+    fn f_assoc(it, key, alist, testfn) -> EvalResult {
+        it.fassoc(key, alist, testfn)
+    }
+}
+crate::defsubr! {
+    S_RASSQ = "rassq", min 2;
+    fn f_rassq(it, key, alist) -> EvalResult {
+        it.frassq(key, alist)
+    }
+}
+crate::defsubr! {
+    S_RASSOC = "rassoc", min 2;
+    fn f_rassoc(it, key, alist) -> EvalResult {
+        it.frassoc(key, alist)
+    }
+}
+crate::defsubr! {
+    S_DELQ = "delq", min 2;
+    fn f_delq(it, elt, list) -> EvalResult {
+        it.fdelq(elt, list)
+    }
+}
+crate::defsubr! {
+    S_DELETE = "delete", min 2;
+    fn f_delete(it, elt, seq) -> EvalResult {
+        it.fdelete(elt, seq)
+    }
+}
+crate::defsubr! {
+    S_NREVERSE = "nreverse", min 1;
+    fn f_nreverse(it, seq) -> EvalResult {
+        it.fnreverse(seq)
+    }
+}
+crate::defsubr! {
+    S_REVERSE = "reverse", min 1;
+    fn f_reverse(it, seq) -> EvalResult {
+        it.freverse(seq)
+    }
+}
+crate::defsubr! {
+    /// C: `Fsort` (src/sort.c): `(sort SEQ &key key lessp reverse in-place)`
+    /// or the old `(sort SEQ PREDICATE)` form.
+    S_SORT = "sort", min 1;
+    fn f_sort(it, &rest a) -> EvalResult {
+        let seq = a[0];
+        let (mut key, mut lessp, mut reverse, mut inplace) = (Qnil, Qnil, Qnil, Qnil);
+        if a.len() == 2 {
+            // Old-style (sort SEQ PREDICATE): in-place, destructive.
+            lessp = a[1];
+            inplace = Qt;
+        } else {
+            let rest = &a[1..];
+            if !rest.len().is_multiple_of(2) {
+                return Err(it.error("Invalid argument list"));
+            }
+            let kkey = it.heap.intern(":key");
+            let klessp = it.heap.intern(":lessp");
+            let kreverse = it.heap.intern(":reverse");
+            let kinplace = it.heap.intern(":in-place");
+            let mut i = 0;
+            while i < rest.len() {
+                let (k, v) = (rest[i], rest[i + 1]);
+                if k == kkey {
+                    key = v;
+                } else if k == klessp {
+                    lessp = v;
+                } else if k == kreverse {
+                    reverse = v;
+                } else if k == kinplace {
+                    inplace = v;
+                } else {
+                    return Err(it.signal_error("Invalid keyword argument", k));
+                }
+                i += 2;
+            }
+        }
+        let mut items = Vec::new();
+        if seq.is_nil() {
+            return Ok(Qnil);
+        }
+        if !(seq.is_cons() || it.heap.is_plain_vector(seq)) {
+            let pred = it.heap.intern("list-or-vector-p");
+            return Err(it.wrong_type_argument(pred, seq));
+        }
+        it.sequence_elements(seq, &mut items)?;
+        it.with_root(seq, |it| {
+            it.sort_vec(&mut items, lessp, key, !reverse.is_nil())
+        })?;
+        if seq.is_cons() {
+            if !inplace.is_nil() {
+                let mut tail = seq;
+                for &x in &items {
+                    it.heap.set_car(tail, x);
+                    tail = it.heap.cdr(tail);
+                }
+                Ok(seq)
+            } else {
+                Ok(it.heap.list(&items))
+            }
+        } else {
+            let target = if !inplace.is_nil() {
+                seq
+            } else {
+                it.heap.make_vector(items.len(), Qnil)
+            };
+            for (i, &x) in items.iter().enumerate() {
+                it.heap.vector_set(target, i, x);
+            }
+            Ok(target)
+        }
     }
 }
 
-fn f_plist_get(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (plist, prop, predicate) = (a[0], a[1], a[2]);
-    if predicate.is_nil() {
-        return Ok(it.plist_get(plist, prop));
-    }
-    let mut iter = TailIter::new(plist);
-    while let Some(tail) = iter.step(&it.heap) {
-        let next = it.heap.cdr(tail);
-        if !next.is_cons() {
-            break;
+crate::defsubr! {
+    S_PLIST_GET = "plist-get", min 2;
+    fn f_plist_get(it, plist, prop, predicate) -> EvalResult {
+        if predicate.is_nil() {
+            return Ok(it.plist_get(plist, prop));
         }
-        let k = it.heap.car(tail);
-        if !it.call2(predicate, k, prop)?.is_nil() {
-            return Ok(it.heap.car(next));
+        let mut iter = TailIter::new(plist);
+        while let Some(tail) = iter.step(&it.heap) {
+            let next = it.heap.cdr(tail);
+            if !next.is_cons() {
+                break;
+            }
+            let k = it.heap.car(tail);
+            if !it.call2(predicate, k, prop)?.is_nil() {
+                return Ok(it.heap.car(next));
+            }
+            iter.tail = next;
         }
-        iter.tail = next;
+        Ok(Qnil)
     }
-    Ok(Qnil)
 }
-fn f_plist_put(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (plist, prop, val, predicate) = (a[0], a[1], a[2], a[3]);
-    if predicate.is_nil() {
-        return it.plist_put(plist, prop, val);
-    }
-    let mut prev = Qnil;
-    let mut iter = TailIter::new(plist);
-    while let Some(tail) = iter.step(&it.heap) {
-        let next = it.heap.cdr(tail);
-        if !next.is_cons() {
-            break;
+crate::defsubr! {
+    S_PLIST_PUT = "plist-put", min 3;
+    fn f_plist_put(it, plist, prop, val, predicate) -> EvalResult {
+        if predicate.is_nil() {
+            return it.plist_put(plist, prop, val);
         }
-        let k = it.heap.car(tail);
-        if !it.call2(predicate, k, prop)?.is_nil() {
-            it.heap.set_car(next, val);
-            return Ok(plist);
+        let mut prev = Qnil;
+        let mut iter = TailIter::new(plist);
+        while let Some(tail) = iter.step(&it.heap) {
+            let next = it.heap.cdr(tail);
+            if !next.is_cons() {
+                break;
+            }
+            let k = it.heap.car(tail);
+            if !it.call2(predicate, k, prop)?.is_nil() {
+                it.heap.set_car(next, val);
+                return Ok(plist);
+            }
+            prev = tail;
+            iter.tail = next;
         }
-        prev = tail;
-        iter.tail = next;
-    }
-    if iter.cycle {
-        return Err(it.circular_list(iter.tail));
-    }
-    if !iter.tail.is_nil() {
-        return Err(it.wrong_type_argument(Qplistp, plist));
-    }
-    let rest = if prev.is_nil() {
-        plist
-    } else {
-        it.heap.cdr(it.heap.cdr(prev))
-    };
-    let cell = it.heap.cons(val, rest);
-    let newcell = it.heap.cons(prop, cell);
-    if prev.is_nil() {
-        return Ok(newcell);
-    }
-    let pv = it.heap.cdr(prev);
-    it.heap.set_cdr(pv, newcell);
-    Ok(plist)
-}
-fn f_plist_member(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (plist, prop, predicate) = (a[0], a[1], a[2]);
-    if predicate.is_nil() {
-        return it.plist_member(plist, prop);
-    }
-    let mut iter = TailIter::new(plist);
-    while let Some(tail) = iter.step(&it.heap) {
-        let k = it.heap.car(tail);
-        if !it.call2(predicate, k, prop)?.is_nil() {
-            return Ok(tail);
+        if iter.cycle {
+            return Err(it.circular_list(iter.tail));
         }
-        let next = it.heap.cdr(tail);
-        iter.tail = next;
-        if !next.is_cons() {
-            break;
+        if !iter.tail.is_nil() {
+            return Err(it.wrong_type_argument(Qplistp, plist));
         }
-    }
-    if iter.cycle {
-        return Err(it.circular_list(iter.tail));
-    }
-    if !iter.tail.is_nil() {
-        return Err(it.wrong_type_argument(Qplistp, plist));
-    }
-    Ok(Qnil)
-}
-fn f_get(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fget(a[0], a[1])
-}
-fn f_put(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fput(a[0], a[1], a[2])
-}
-fn f_eql(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.feql(a[0], a[1])))
-}
-fn f_equal(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fequal(a[0], a[1])
-}
-fn f_equal_including_properties(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let mut ht = None;
-    let eq = it.internal_equal(a[0], a[1], EqualKind::IncludingProperties, 0, &mut ht)?;
-    Ok(bool_to_lisp(eq))
-}
-fn f_fillarray(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (array, item) = (a[0], a[1]);
-    if it.heap.is_plain_vector(array) {
-        let n = it.heap.pvsize(array).unwrap();
-        for i in 0..n {
-            it.heap.vector_set(array, i, item);
+        let rest = if prev.is_nil() {
+            plist
+        } else {
+            it.heap.cdr(it.heap.cdr(prev))
+        };
+        let cell = it.heap.cons(val, rest);
+        let newcell = it.heap.cons(prop, cell);
+        if prev.is_nil() {
+            return Ok(newcell);
         }
-        return Ok(array);
+        let pv = it.heap.cdr(prev);
+        it.heap.set_cdr(pv, newcell);
+        Ok(plist)
     }
-    if array.is_string() {
-        let c = it.check_character(item)?;
-        let nchars = it.heap.string(array).nchars();
-        let multibyte = it.heap.string(array).is_multibyte() || c > 0x7F;
-        let mut bytes = Vec::new();
-        for _ in 0..nchars {
-            if multibyte {
-                char_string(c, &mut bytes);
-            } else {
-                bytes.push(c as u8);
+}
+crate::defsubr! {
+    S_PLIST_MEMBER = "plist-member", min 2;
+    fn f_plist_member(it, plist, prop, predicate) -> EvalResult {
+        if predicate.is_nil() {
+            return it.plist_member(plist, prop);
+        }
+        let mut iter = TailIter::new(plist);
+        while let Some(tail) = iter.step(&it.heap) {
+            let k = it.heap.car(tail);
+            if !it.call2(predicate, k, prop)?.is_nil() {
+                return Ok(tail);
+            }
+            let next = it.heap.cdr(tail);
+            iter.tail = next;
+            if !next.is_cons() {
+                break;
             }
         }
-        it.heap.string_set_contents(array, bytes, nchars, multibyte);
-        return Ok(array);
-    }
-    if let Some(bv) = it.heap.bool_vector_mut(array) {
-        // C: bool_vector_fill.
-        bv.fill(!item.is_nil());
-        return Ok(array);
-    }
-    Err(it.wrong_type_argument(Qarrayp, array))
-}
-fn f_nconc(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.fnconc(a)
-}
-fn f_mapcar(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let vals = it.mapcar1(a[0], a[1], true)?;
-    Ok(it.heap.list(&vals))
-}
-fn f_mapc(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.mapcar1(a[0], a[1], false)?;
-    Ok(a[1])
-}
-fn f_mapcan(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let vals = it.mapcar1(a[0], a[1], true)?;
-    if vals.is_empty() {
-        return Ok(Qnil);
-    }
-    it.fnconc(&vals)
-}
-fn f_mapconcat(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (function, sequence, separator) = (a[0], a[1], a[2]);
-    let vals = it.mapcar1(function, sequence, true)?;
-    let mut parts: Vec<LispObject> = Vec::with_capacity(vals.len() * 2);
-    for (i, v) in vals.into_iter().enumerate() {
-        if i > 0 && !separator.is_nil() {
-            parts.push(separator);
+        if iter.cycle {
+            return Err(it.circular_list(iter.tail));
         }
-        parts.push(v);
+        if !iter.tail.is_nil() {
+            return Err(it.wrong_type_argument(Qplistp, plist));
+        }
+        Ok(Qnil)
     }
-    it.with_roots(&parts, |it| it.concat_to_string(&parts))
 }
-fn f_featurep(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.featurep(a[0], a[1])
-}
-fn f_provide(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.provide(a[0], a[1])
-}
-fn f_require(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.require(a[0], a[1], a[2])
-}
-/// C: `Frandom` — a different generator from Emacs's; only `(random N)`
-/// range semantics are preserved, not the sequence.
-fn f_random(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
-    let limit = a[0];
-    if limit == Qt || limit.is_string() {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(1);
-        STATE.store(seed | 1, Ordering::Relaxed);
+crate::defsubr! {
+    S_GET = "get", min 2;
+    fn f_get(it, symbol, propname) -> EvalResult {
+        it.fget(symbol, propname)
     }
-    let mut x = STATE.load(Ordering::Relaxed);
-    x ^= x << 13;
-    x ^= x >> 7;
-    x ^= x << 17;
-    STATE.store(x, Ordering::Relaxed);
-    let v = (x >> 2) as i64; // 62 bits
-    if let Some(n) = limit.as_fixnum()
-        && n > 0
-    {
-        return Ok(LispObject::from_fixnum(v % n));
+}
+crate::defsubr! {
+    S_PUT = "put", min 3;
+    fn f_put(it, symbol, propname, value) -> EvalResult {
+        it.fput(symbol, propname, value)
     }
-    let _ = it;
-    Ok(LispObject::from_fixnum(v))
+}
+crate::defsubr! {
+    S_EQL = "eql", min 2;
+    fn f_eql(it, obj1, obj2) -> EvalResult {
+        Ok(bool_to_lisp(it.feql(obj1, obj2)))
+    }
+}
+crate::defsubr! {
+    S_EQUAL = "equal", min 2;
+    fn f_equal(it, o1, o2) -> EvalResult {
+        it.fequal(o1, o2)
+    }
+}
+crate::defsubr! {
+    S_EQUAL_INCLUDING_PROPERTIES = "equal-including-properties", min 2;
+    fn f_equal_including_properties(it, o1, o2) -> EvalResult {
+        let mut ht = None;
+        let eq = it.internal_equal(o1, o2, EqualKind::IncludingProperties, 0, &mut ht)?;
+        Ok(bool_to_lisp(eq))
+    }
+}
+crate::defsubr! {
+    S_FILLARRAY = "fillarray", min 2;
+    fn f_fillarray(it, array, item) -> EvalResult {
+        if it.heap.is_plain_vector(array) {
+            let n = it.heap.pvsize(array).unwrap();
+            for i in 0..n {
+                it.heap.vector_set(array, i, item);
+            }
+            return Ok(array);
+        }
+        if array.is_string() {
+            let c = it.check_character(item)?;
+            let nchars = it.heap.string(array).nchars();
+            let multibyte = it.heap.string(array).is_multibyte() || c > 0x7F;
+            let mut bytes = Vec::new();
+            for _ in 0..nchars {
+                if multibyte {
+                    char_string(c, &mut bytes);
+                } else {
+                    bytes.push(c as u8);
+                }
+            }
+            it.heap.string_set_contents(array, bytes, nchars, multibyte);
+            return Ok(array);
+        }
+        if let Some(bv) = it.heap.bool_vector_mut(array) {
+            // C: bool_vector_fill.
+            bv.fill(!item.is_nil());
+            return Ok(array);
+        }
+        Err(it.wrong_type_argument(Qarrayp, array))
+    }
+}
+crate::defsubr! {
+    S_NCONC = "nconc", min 0;
+    fn f_nconc(it, &rest a) -> EvalResult {
+        it.fnconc(a)
+    }
+}
+crate::defsubr! {
+    S_MAPCAR = "mapcar", min 2;
+    fn f_mapcar(it, function, sequence) -> EvalResult {
+        let vals = it.mapcar1(function, sequence, true)?;
+        Ok(it.heap.list(&vals))
+    }
+}
+crate::defsubr! {
+    S_MAPC = "mapc", min 2;
+    fn f_mapc(it, function, sequence) -> EvalResult {
+        it.mapcar1(function, sequence, false)?;
+        Ok(sequence)
+    }
+}
+crate::defsubr! {
+    S_MAPCAN = "mapcan", min 2;
+    fn f_mapcan(it, function, sequence) -> EvalResult {
+        let vals = it.mapcar1(function, sequence, true)?;
+        if vals.is_empty() {
+            return Ok(Qnil);
+        }
+        it.fnconc(&vals)
+    }
+}
+crate::defsubr! {
+    S_MAPCONCAT = "mapconcat", min 2;
+    fn f_mapconcat(it, function, sequence, separator) -> EvalResult {
+        let vals = it.mapcar1(function, sequence, true)?;
+        let mut parts: Vec<LispObject> = Vec::with_capacity(vals.len() * 2);
+        for (i, v) in vals.into_iter().enumerate() {
+            if i > 0 && !separator.is_nil() {
+                parts.push(separator);
+            }
+            parts.push(v);
+        }
+        it.with_roots(&parts, |it| it.concat_to_string(&parts))
+    }
+}
+crate::defsubr! {
+    S_FEATUREP = "featurep", min 1;
+    fn f_featurep(it, feature, subfeature) -> EvalResult {
+        it.featurep(feature, subfeature)
+    }
+}
+crate::defsubr! {
+    S_PROVIDE = "provide", min 1;
+    fn f_provide(it, feature, subfeatures) -> EvalResult {
+        it.provide(feature, subfeatures)
+    }
+}
+crate::defsubr! {
+    S_REQUIRE = "require", min 1;
+    fn f_require(it, feature, filename, noerror) -> EvalResult {
+        it.require(feature, filename, noerror)
+    }
+}
+crate::defsubr! {
+    /// C: `Frandom` — a different generator from Emacs's; only `(random N)`
+    /// range semantics are preserved, not the sequence.
+    S_RANDOM = "random", min 0;
+    fn f_random(it, arg0) -> EvalResult {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static STATE: AtomicU64 = AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+        let limit = arg0;
+        if limit == Qt || limit.is_string() {
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(1);
+            STATE.store(seed | 1, Ordering::Relaxed);
+        }
+        let mut x = STATE.load(Ordering::Relaxed);
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        STATE.store(x, Ordering::Relaxed);
+        let v = (x >> 2) as i64; // 62 bits
+        if let Some(n) = limit.as_fixnum()
+            && n > 0
+        {
+            return Ok(LispObject::from_fixnum(v % n));
+        }
+        let _ = it;
+        Ok(LispObject::from_fixnum(v))
+    }
 }
 
 /// C: `syms_of_fns` (ported subset).
@@ -1891,61 +2036,58 @@ pub fn syms_of_fns(it: &mut Interp) {
     let v = it.heap.intern("after-load-alist");
     it.defvar_lisp(v, Qnil);
 
-    it.defsubr("identity", 1, 1, f_identity);
-    it.defsubr("random", 0, 1, f_random);
-    it.defsubr("length", 1, 1, f_length);
-    it.defsubr("safe-length", 1, 1, f_safe_length);
-    it.defsubr("length<", 2, 2, f_length_less);
-    it.defsubr("length>", 2, 2, f_length_greater);
-    it.defsubr("length=", 2, 2, f_length_equal);
-    it.defsubr("proper-list-p", 1, 1, f_proper_list_p);
-    it.defsubr("string-bytes", 1, 1, f_string_bytes);
-    it.defsubr("string-equal", 2, 2, f_string_equal);
-    it.defsubr("string-lessp", 2, 2, f_string_lessp);
-    it.defsubr("append", 0, MANY, f_append);
-    it.defsubr("concat", 0, MANY, f_concat);
-    it.defsubr("vconcat", 0, MANY, f_vconcat);
-    it.defsubr("copy-sequence", 1, 1, f_copy_sequence);
-    it.defsubr("copy-alist", 1, 1, f_copy_alist);
-    it.defsubr("substring", 1, 3, f_substring);
-    it.defsubr("substring-no-properties", 1, 3, f_substring_no_properties);
-    it.defsubr("take", 2, 2, f_take);
-    it.defsubr("ntake", 2, 2, f_ntake);
-    it.defsubr("nthcdr", 2, 2, f_nthcdr);
-    it.defsubr("nth", 2, 2, f_nth);
-    it.defsubr("elt", 2, 2, f_elt);
-    it.defsubr("member", 2, 2, f_member);
-    it.defsubr("memq", 2, 2, f_memq);
-    it.defsubr("memql", 2, 2, f_memql);
-    it.defsubr("assq", 2, 2, f_assq);
-    it.defsubr("assoc", 2, 3, f_assoc);
-    it.defsubr("rassq", 2, 2, f_rassq);
-    it.defsubr("rassoc", 2, 2, f_rassoc);
-    it.defsubr("delq", 2, 2, f_delq);
-    it.defsubr("delete", 2, 2, f_delete);
-    it.defsubr("nreverse", 1, 1, f_nreverse);
-    it.defsubr("reverse", 1, 1, f_reverse);
-    it.defsubr("sort", 1, MANY, f_sort);
-    it.defsubr("plist-get", 2, 3, f_plist_get);
-    it.defsubr("get", 2, 2, f_get);
-    it.defsubr("plist-put", 3, 4, f_plist_put);
-    it.defsubr("put", 3, 3, f_put);
-    it.defsubr("plist-member", 2, 3, f_plist_member);
-    it.defsubr("eql", 2, 2, f_eql);
-    it.defsubr("equal", 2, 2, f_equal);
-    it.defsubr(
-        "equal-including-properties",
-        2,
-        2,
-        f_equal_including_properties,
-    );
-    it.defsubr("fillarray", 2, 2, f_fillarray);
-    it.defsubr("nconc", 0, MANY, f_nconc);
-    it.defsubr("mapconcat", 2, 3, f_mapconcat);
-    it.defsubr("mapcar", 2, 2, f_mapcar);
-    it.defsubr("mapc", 2, 2, f_mapc);
-    it.defsubr("mapcan", 2, 2, f_mapcan);
-    it.defsubr("featurep", 1, 2, f_featurep);
-    it.defsubr("provide", 1, 2, f_provide);
-    it.defsubr("require", 1, 3, f_require);
+    it.register_subrs(&[
+        S_IDENTITY,
+        S_RANDOM,
+        S_LENGTH,
+        S_SAFE_LENGTH,
+        S_LENGTH_LESS,
+        S_LENGTH_GREATER,
+        S_LENGTH_EQUAL,
+        S_PROPER_LIST_P,
+        S_STRING_BYTES,
+        S_STRING_EQUAL,
+        S_STRING_LESSP,
+        S_APPEND,
+        S_CONCAT,
+        S_VCONCAT,
+        S_COPY_SEQUENCE,
+        S_COPY_ALIST,
+        S_SUBSTRING,
+        S_SUBSTRING_NO_PROPERTIES,
+        S_TAKE,
+        S_NTAKE,
+        S_NTHCDR,
+        S_NTH,
+        S_ELT,
+        S_MEMBER,
+        S_MEMQ,
+        S_MEMQL,
+        S_ASSQ,
+        S_ASSOC,
+        S_RASSQ,
+        S_RASSOC,
+        S_DELQ,
+        S_DELETE,
+        S_NREVERSE,
+        S_REVERSE,
+        S_SORT,
+        S_PLIST_GET,
+        S_GET,
+        S_PLIST_PUT,
+        S_PUT,
+        S_PLIST_MEMBER,
+        S_EQL,
+        S_EQUAL,
+        S_EQUAL_INCLUDING_PROPERTIES,
+        S_FILLARRAY,
+        S_NCONC,
+        S_MAPCONCAT,
+        S_MAPCAR,
+        S_MAPC,
+        S_MAPCAN,
+        S_FEATUREP,
+        S_PROVIDE,
+        S_REQUIRE,
+    ]);
 }

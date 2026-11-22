@@ -79,120 +79,138 @@ impl Interp {
     }
 }
 
-/// C: `Fmake_bool_vector`.
-fn f_make_bool_vector(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let length = it.check_fixnat(a[0])?;
-    let mut bv = BoolVector::new(length as usize);
-    bv.fill(!a[1].is_nil());
-    Ok(it.heap.make_bool_vector(bv))
-}
-
-/// C: `Fbool_vector`.
-fn f_bool_vector(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let mut bv = BoolVector::new(a.len());
-    for (i, &x) in a.iter().enumerate() {
-        bv.set(i, !x.is_nil());
+crate::defsubr! {
+    /// C: `Fmake_bool_vector`.
+    S_MAKE_BOOL_VECTOR = "make-bool-vector", min 2;
+    fn f_make_bool_vector(it, arg0, init) -> EvalResult {
+        let length = it.check_fixnat(arg0)?;
+        let mut bv = BoolVector::new(length as usize);
+        bv.fill(!init.is_nil());
+        Ok(it.heap.make_bool_vector(bv))
     }
-    Ok(it.heap.make_bool_vector(bv))
 }
 
-/// C: `Fbool_vector_p`.
-fn f_bool_vector_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(if it.heap.is_bool_vector(a[0]) {
-        Qt
-    } else {
-        Qnil
-    })
-}
-
-fn f_bool_vector_exclusive_or(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.bool_vector_binop_driver(a[0], a[1], a[2], BoolVectorOp::ExclusiveOr)
-}
-fn f_bool_vector_union(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.bool_vector_binop_driver(a[0], a[1], a[2], BoolVectorOp::Union)
-}
-fn f_bool_vector_intersection(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.bool_vector_binop_driver(a[0], a[1], a[2], BoolVectorOp::Intersection)
-}
-fn f_bool_vector_set_difference(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.bool_vector_binop_driver(a[0], a[1], a[2], BoolVectorOp::SetDifference)
-}
-/// C: `Fbool_vector_subsetp` — `bool_vector_binop_driver (a, b, b, subsetp)`.
-fn f_bool_vector_subsetp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.bool_vector_binop_driver(a[0], a[1], a[1], BoolVectorOp::Subsetp)
-}
-
-/// C: `Fbool_vector_not`.
-fn f_bool_vector_not(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (av, b) = (a[0], a[1]);
-    it.check_bool_vector(av)?;
-    let nr_bits = it.bool_vector_size(av);
-    let bits = BoolVector::not_bits(it.heap.bool_vector(av).unwrap());
-    if b.is_nil() {
-        return Ok(it.heap.make_bool_vector(BoolVector {
-            size: nr_bits,
-            data: bits,
-        }));
+crate::defsubr! {
+    /// C: `Fbool_vector`.
+    S_BOOL_VECTOR = "bool-vector", min 0;
+    fn f_bool_vector(it, &rest a) -> EvalResult {
+        let mut bv = BoolVector::new(a.len());
+        for (i, &x) in a.iter().enumerate() {
+            bv.set(i, !x.is_nil());
+        }
+        Ok(it.heap.make_bool_vector(bv))
     }
-    it.check_bool_vector(b)?;
-    if it.bool_vector_size(b) != nr_bits {
-        return Err(it.wrong_length_argument(av, b, Qnil));
-    }
-    it.heap.bool_vector_mut(b).unwrap().data = bits;
-    Ok(b)
 }
 
-/// C: `Fbool_vector_count_population`.
-fn f_bool_vector_count_population(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_bool_vector(a[0])?;
-    let n = it.heap.bool_vector(a[0]).unwrap().count_population();
-    Ok(LispObject::from_fixnum(n as i64))
+crate::defsubr! {
+    /// C: `Fbool_vector_p`.
+    S_BOOL_VECTOR_P = "bool-vector-p", min 1;
+    fn f_bool_vector_p(it, object) -> EvalResult {
+        Ok(if it.heap.is_bool_vector(object) {
+            Qt
+        } else {
+            Qnil
+        })
+    }
 }
 
-/// C: `Fbool_vector_count_consecutive`.
-fn f_bool_vector_count_consecutive(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (av, b, i) = (a[0], a[1], a[2]);
-    it.check_bool_vector(av)?;
-    let idx = it.check_fixnat(i)?;
-    let nr_bits = it.bool_vector_size(av);
-    // Allow one past the end for convenience.
-    if idx as usize > nr_bits {
-        return Err(it.args_out_of_range(av, i));
+crate::defsubr! {
+    S_BOOL_VECTOR_EXCLUSIVE_OR = "bool-vector-exclusive-or", min 2;
+    fn f_bool_vector_exclusive_or(it, arg0, b, c) -> EvalResult {
+        it.bool_vector_binop_driver(arg0, b, c, BoolVectorOp::ExclusiveOr)
     }
-    let n = it
-        .heap
-        .bool_vector(av)
-        .unwrap()
-        .count_consecutive(!b.is_nil(), idx as usize);
-    Ok(LispObject::from_fixnum(n as i64))
+}
+crate::defsubr! {
+    S_BOOL_VECTOR_UNION = "bool-vector-union", min 2;
+    fn f_bool_vector_union(it, arg0, b, c) -> EvalResult {
+        it.bool_vector_binop_driver(arg0, b, c, BoolVectorOp::Union)
+    }
+}
+crate::defsubr! {
+    S_BOOL_VECTOR_INTERSECTION = "bool-vector-intersection", min 2;
+    fn f_bool_vector_intersection(it, arg0, b, c) -> EvalResult {
+        it.bool_vector_binop_driver(arg0, b, c, BoolVectorOp::Intersection)
+    }
+}
+crate::defsubr! {
+    S_BOOL_VECTOR_SET_DIFFERENCE = "bool-vector-set-difference", min 2;
+    fn f_bool_vector_set_difference(it, arg0, b, c) -> EvalResult {
+        it.bool_vector_binop_driver(arg0, b, c, BoolVectorOp::SetDifference)
+    }
+}
+crate::defsubr! {
+    /// C: `Fbool_vector_subsetp` — `bool_vector_binop_driver (a, b, b, subsetp)`.
+    S_BOOL_VECTOR_SUBSETP = "bool-vector-subsetp", min 2;
+    fn f_bool_vector_subsetp(it, arg0, b) -> EvalResult {
+        it.bool_vector_binop_driver(arg0, b, b, BoolVectorOp::Subsetp)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fbool_vector_not`.
+    S_BOOL_VECTOR_NOT = "bool-vector-not", min 1;
+    fn f_bool_vector_not(it, av, b) -> EvalResult {
+        it.check_bool_vector(av)?;
+        let nr_bits = it.bool_vector_size(av);
+        let bits = BoolVector::not_bits(it.heap.bool_vector(av).unwrap());
+        if b.is_nil() {
+            return Ok(it.heap.make_bool_vector(BoolVector {
+                size: nr_bits,
+                data: bits,
+            }));
+        }
+        it.check_bool_vector(b)?;
+        if it.bool_vector_size(b) != nr_bits {
+            return Err(it.wrong_length_argument(av, b, Qnil));
+        }
+        it.heap.bool_vector_mut(b).unwrap().data = bits;
+        Ok(b)
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fbool_vector_count_population`.
+    S_BOOL_VECTOR_COUNT_POPULATION = "bool-vector-count-population", min 1;
+    fn f_bool_vector_count_population(it, arg0) -> EvalResult {
+        it.check_bool_vector(arg0)?;
+        let n = it.heap.bool_vector(arg0).unwrap().count_population();
+        Ok(LispObject::from_fixnum(n as i64))
+    }
+}
+
+crate::defsubr! {
+    /// C: `Fbool_vector_count_consecutive`.
+    S_BOOL_VECTOR_COUNT_CONSECUTIVE = "bool-vector-count-consecutive", min 3;
+    fn f_bool_vector_count_consecutive(it, av, b, i) -> EvalResult {
+        it.check_bool_vector(av)?;
+        let idx = it.check_fixnat(i)?;
+        let nr_bits = it.bool_vector_size(av);
+        // Allow one past the end for convenience.
+        if idx as usize > nr_bits {
+            return Err(it.args_out_of_range(av, i));
+        }
+        let n = it
+            .heap
+            .bool_vector(av)
+            .unwrap()
+            .count_consecutive(!b.is_nil(), idx as usize);
+        Ok(LispObject::from_fixnum(n as i64))
+    }
 }
 
 /// C: the bool-vector DEFUNs of `syms_of_alloc` and `syms_of_data`.
 pub fn syms_of_boolvec(it: &mut Interp) {
-    it.defsubr("make-bool-vector", 2, 2, f_make_bool_vector);
-    it.defsubr("bool-vector", 0, MANY, f_bool_vector);
-    it.defsubr("bool-vector-p", 1, 1, f_bool_vector_p);
-    it.defsubr("bool-vector-exclusive-or", 2, 3, f_bool_vector_exclusive_or);
-    it.defsubr("bool-vector-union", 2, 3, f_bool_vector_union);
-    it.defsubr("bool-vector-intersection", 2, 3, f_bool_vector_intersection);
-    it.defsubr(
-        "bool-vector-set-difference",
-        2,
-        3,
-        f_bool_vector_set_difference,
-    );
-    it.defsubr("bool-vector-not", 1, 2, f_bool_vector_not);
-    it.defsubr("bool-vector-subsetp", 2, 2, f_bool_vector_subsetp);
-    it.defsubr(
-        "bool-vector-count-consecutive",
-        3,
-        3,
-        f_bool_vector_count_consecutive,
-    );
-    it.defsubr(
-        "bool-vector-count-population",
-        1,
-        1,
-        f_bool_vector_count_population,
-    );
+    it.register_subrs(&[
+        S_MAKE_BOOL_VECTOR,
+        S_BOOL_VECTOR,
+        S_BOOL_VECTOR_P,
+        S_BOOL_VECTOR_EXCLUSIVE_OR,
+        S_BOOL_VECTOR_UNION,
+        S_BOOL_VECTOR_INTERSECTION,
+        S_BOOL_VECTOR_SET_DIFFERENCE,
+        S_BOOL_VECTOR_NOT,
+        S_BOOL_VECTOR_SUBSETP,
+        S_BOOL_VECTOR_COUNT_CONSECUTIVE,
+        S_BOOL_VECTOR_COUNT_POPULATION,
+    ]);
 }

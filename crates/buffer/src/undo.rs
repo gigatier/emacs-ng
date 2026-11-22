@@ -158,38 +158,41 @@ pub fn record_first_change(it: &mut Interp) {
     cur_mut(it).set_bvar(BufferSlot::UndoList, new);
 }
 
-/// C: `Fundo_boundary`.
-fn f_undo_boundary(it: &mut Interp, _a: &[LispObject]) -> eval::EvalResult {
-    let list = cur(it).bvar(BufferSlot::UndoList);
-    if list == Qt {
-        return Ok(Qnil);
-    }
-    let tem = it.fcar(list)?;
-    if !tem.is_nil() {
-        // One way or another, cons nil onto the front of the undo list.
-        let pending = it.global(g().pending_boundary);
-        if !pending.is_nil() {
-            // If we have preallocated the cons cell to use here, use
-            // that one.
-            it.heap.set_cdr(pending, list);
-            cur_mut(it).set_bvar(BufferSlot::UndoList, pending);
-            it.set_global(g().pending_boundary, Qnil);
-        } else {
-            let new = it.heap.cons(Qnil, list);
-            cur_mut(it).set_bvar(BufferSlot::UndoList, new);
+eval::defsubr! {
+    /// C: `Fundo_boundary`.
+    S_UNDO_BOUNDARY = "undo-boundary", min 0;
+    fn f_undo_boundary(it) -> eval::EvalResult {
+        let list = cur(it).bvar(BufferSlot::UndoList);
+        if list == Qt {
+            return Ok(Qnil);
         }
+        let tem = it.fcar(list)?;
+        if !tem.is_nil() {
+            // One way or another, cons nil onto the front of the undo list.
+            let pending = it.global(g().pending_boundary);
+            if !pending.is_nil() {
+                // If we have preallocated the cons cell to use here, use
+                // that one.
+                it.heap.set_cdr(pending, list);
+                cur_mut(it).set_bvar(BufferSlot::UndoList, pending);
+                it.set_global(g().pending_boundary, Qnil);
+            } else {
+                let new = it.heap.cons(Qnil, list);
+                cur_mut(it).set_bvar(BufferSlot::UndoList, new);
+            }
+        }
+        it.set(Qundo_auto__last_boundary_cause, Qexplicit)?;
+        let pt = cur(it).pt;
+        it.set_global(g().point_before_last_command_or_undo, fix(pt));
+        let b = it.current_buffer;
+        it.set_global(g().buffer_before_last_command_or_undo, b);
+        Ok(Qnil)
     }
-    it.set(Qundo_auto__last_boundary_cause, Qexplicit)?;
-    let pt = cur(it).pt;
-    it.set_global(g().point_before_last_command_or_undo, fix(pt));
-    let b = it.current_buffer;
-    it.set_global(g().buffer_before_last_command_or_undo, b);
-    Ok(Qnil)
 }
 
 /// C: `syms_of_undo`.
 pub fn syms_of_undo(it: &mut Interp) {
-    it.defsubr("undo-boundary", 0, 0, f_undo_boundary);
+    it.register_subrs(&[S_UNDO_BOUNDARY]);
     it.defvar_int(Qundo_limit, 160000);
     it.defvar_int(Qundo_strong_limit, 240000);
     it.defvar_lisp(Qundo_outer_limit, fix(24000000));

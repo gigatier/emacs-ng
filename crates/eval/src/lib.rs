@@ -38,6 +38,8 @@
 #![forbid(unsafe_code)]
 
 pub mod alloc;
+pub use lisp_core;
+
 pub mod backtrace;
 pub mod boolvec;
 pub mod data;

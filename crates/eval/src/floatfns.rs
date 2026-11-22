@@ -254,222 +254,296 @@ fn rounddiv_q(n: &BigInt, d: &BigInt) -> BigInt {
     q
 }
 
-fn f_acos(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    Ok(it.heap.make_float(d.acos()))
-}
-fn f_asin(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    Ok(it.heap.make_float(d.asin()))
-}
-fn f_atan(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    let r = if a[1].is_nil() {
-        d.atan()
-    } else {
-        let d2 = it.extract_float(a[1])?;
-        d.atan2(d2)
-    };
-    Ok(it.heap.make_float(r))
-}
-fn f_cos(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    Ok(it.heap.make_float(d.cos()))
-}
-fn f_sin(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    Ok(it.heap.make_float(d.sin()))
-}
-fn f_tan(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    Ok(it.heap.make_float(d.tan()))
-}
-fn f_isnan(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.check_float(a[0])?;
-    Ok(if d.is_nan() { Qt } else { Qnil })
-}
-fn f_copysign(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let f1 = it.check_float(a[0])?;
-    let f2 = it.check_float(a[1])?;
-    // Use signbit instead of copysign, to avoid calling make_float when
-    // the result is X1.
-    if f1.is_sign_negative() != f2.is_sign_negative() {
-        Ok(it.heap.make_float(-f1))
-    } else {
-        Ok(a[0])
+crate::defsubr! {
+    S_ACOS = "acos", min 1;
+    fn f_acos(it, arg) -> EvalResult {
+        let d = it.extract_float(arg)?;
+        Ok(it.heap.make_float(d.acos()))
     }
 }
-fn f_frexp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let f = it.extract_float(a[0])?;
-    let (sgnfcand, exponent) = frexp(f);
-    let s = it.heap.make_float(sgnfcand);
-    Ok(it.heap.cons(s, LispObject::from_fixnum(exponent as i64)))
-}
-fn f_ldexp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let e = it.check_fixnum(a[1])?;
-    let e = e.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
-    let f = it.extract_float(a[0])?;
-    Ok(it.heap.make_float(scalbn(f, e)))
-}
-fn f_exp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    Ok(it.heap.make_float(d.exp()))
-}
-/// C: `Fexpt`.
-fn f_expt(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let (arg1, arg2) = (a[0], a[1]);
-    it.check_number(arg1)?;
-    it.check_number(arg2)?;
-    // Common Lisp spec: don't promote if both are integers, and if the
-    // result is not fractional.
-    let natnum2 = match arg2.as_fixnum() {
-        Some(n) => n >= 0,
-        None => it.heap.bignum(arg2).is_some_and(|b| !b.is_negative()),
-    };
-    if it.integerp(arg1) && natnum2 {
-        return it.expt_integer(arg1, arg2);
+crate::defsubr! {
+    S_ASIN = "asin", min 1;
+    fn f_asin(it, arg) -> EvalResult {
+        let d = it.extract_float(arg)?;
+        Ok(it.heap.make_float(d.asin()))
     }
-    let (x, y) = (it.xfloatint(arg1), it.xfloatint(arg2));
-    Ok(it.heap.make_float(x.powf(y)))
 }
-fn f_log(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    let r = if a[1].is_nil() {
-        d.ln()
-    } else {
-        let b = it.extract_float(a[1])?;
-        if b == 10.0 {
-            d.log10()
-        } else if b == 2.0 {
-            d.log2()
+crate::defsubr! {
+    S_ATAN = "atan", min 1;
+    fn f_atan(it, y, x) -> EvalResult {
+        let d = it.extract_float(y)?;
+        let r = if x.is_nil() {
+            d.atan()
         } else {
-            d.ln() / b.ln()
-        }
-    };
-    Ok(it.heap.make_float(r))
-}
-fn f_sqrt(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.extract_float(a[0])?;
-    Ok(it.heap.make_float(d.sqrt()))
-}
-/// C: `Fabs`.
-fn f_abs(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let arg = a[0];
-    it.check_number(arg)?;
-    if let Some(n) = arg.as_fixnum() {
-        if n < 0 {
-            return it.make_int(-(n as i128));
-        }
-        return Ok(arg);
+            let d2 = it.extract_float(x)?;
+            d.atan2(d2)
+        };
+        Ok(it.heap.make_float(r))
     }
-    if arg.is_float() {
-        let f = it.heap.float_value(arg);
-        if f.is_sign_negative() {
-            return Ok(it.heap.make_float(-f));
-        }
-        return Ok(arg);
-    }
-    let b = it.integer_value(arg);
-    if b.is_negative() {
-        return it.make_integer(-b);
-    }
-    Ok(arg)
 }
-/// C: `Ffloat`.
-fn f_float(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_number(a[0])?;
-    if a[0].is_float() {
-        return Ok(a[0]);
+crate::defsubr! {
+    S_COS = "cos", min 1;
+    fn f_cos(it, arg) -> EvalResult {
+        let d = it.extract_float(arg)?;
+        Ok(it.heap.make_float(d.cos()))
     }
-    let f = it.xfloatint(a[0]);
-    Ok(it.heap.make_float(f))
 }
-/// C: `Flogb`.
-fn f_logb(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let arg = a[0];
-    it.check_number(arg)?;
-    let value: i64;
-    if arg.is_float() {
-        let f = it.heap.float_value(arg);
-        if f == 0.0 {
-            return Ok(it.heap.make_float(f64::NEG_INFINITY));
+crate::defsubr! {
+    S_SIN = "sin", min 1;
+    fn f_sin(it, arg) -> EvalResult {
+        let d = it.extract_float(arg)?;
+        Ok(it.heap.make_float(d.sin()))
+    }
+}
+crate::defsubr! {
+    S_TAN = "tan", min 1;
+    fn f_tan(it, arg) -> EvalResult {
+        let d = it.extract_float(arg)?;
+        Ok(it.heap.make_float(d.tan()))
+    }
+}
+crate::defsubr! {
+    S_ISNAN = "isnan", min 1;
+    fn f_isnan(it, x) -> EvalResult {
+        let d = it.check_float(x)?;
+        Ok(if d.is_nan() { Qt } else { Qnil })
+    }
+}
+crate::defsubr! {
+    S_COPYSIGN = "copysign", min 2;
+    fn f_copysign(it, x1, x2) -> EvalResult {
+        let f1 = it.check_float(x1)?;
+        let f2 = it.check_float(x2)?;
+        // Use signbit instead of copysign, to avoid calling make_float when
+        // the result is X1.
+        if f1.is_sign_negative() != f2.is_sign_negative() {
+            Ok(it.heap.make_float(-f1))
+        } else {
+            Ok(x1)
         }
-        if !f.is_finite() {
-            return if f < 0.0 {
-                Ok(it.heap.make_float(-f))
+    }
+}
+crate::defsubr! {
+    S_FREXP = "frexp", min 1;
+    fn f_frexp(it, x) -> EvalResult {
+        let f = it.extract_float(x)?;
+        let (sgnfcand, exponent) = frexp(f);
+        let s = it.heap.make_float(sgnfcand);
+        Ok(it.heap.cons(s, LispObject::from_fixnum(exponent as i64)))
+    }
+}
+crate::defsubr! {
+    S_LDEXP = "ldexp", min 2;
+    fn f_ldexp(it, sgnfcand, exponent) -> EvalResult {
+        let e = it.check_fixnum(exponent)?;
+        let e = e.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        let f = it.extract_float(sgnfcand)?;
+        Ok(it.heap.make_float(scalbn(f, e)))
+    }
+}
+crate::defsubr! {
+    S_EXP = "exp", min 1;
+    fn f_exp(it, arg) -> EvalResult {
+        let d = it.extract_float(arg)?;
+        Ok(it.heap.make_float(d.exp()))
+    }
+}
+crate::defsubr! {
+    /// C: `Fexpt`.
+    S_EXPT = "expt", min 2;
+    fn f_expt(it, arg1, arg2) -> EvalResult {
+        it.check_number(arg1)?;
+        it.check_number(arg2)?;
+        // Common Lisp spec: don't promote if both are integers, and if the
+        // result is not fractional.
+        let natnum2 = match arg2.as_fixnum() {
+            Some(n) => n >= 0,
+            None => it.heap.bignum(arg2).is_some_and(|b| !b.is_negative()),
+        };
+        if it.integerp(arg1) && natnum2 {
+            return it.expt_integer(arg1, arg2);
+        }
+        let (x, y) = (it.xfloatint(arg1), it.xfloatint(arg2));
+        Ok(it.heap.make_float(x.powf(y)))
+    }
+}
+crate::defsubr! {
+    S_LOG = "log", min 1;
+    fn f_log(it, arg, base) -> EvalResult {
+        let d = it.extract_float(arg)?;
+        let r = if base.is_nil() {
+            d.ln()
+        } else {
+            let b = it.extract_float(base)?;
+            if b == 10.0 {
+                d.log10()
+            } else if b == 2.0 {
+                d.log2()
             } else {
-                Ok(arg)
-            };
-        }
-        let (_, e) = frexp(f);
-        value = (e - 1) as i64;
-    } else if let Some(i) = arg.as_fixnum() {
-        if i == 0 {
-            return Ok(it.heap.make_float(f64::NEG_INFINITY));
-        }
-        // C: elogb (eabs (i)) — floor (log2 |i|).
-        value = 63 - i.unsigned_abs().leading_zeros() as i64;
-    } else {
-        value = it.integer_value(arg).bits() as i64 - 1;
+                d.ln() / b.ln()
+            }
+        };
+        Ok(it.heap.make_float(r))
     }
-    Ok(LispObject::from_fixnum(value))
 }
-fn f_ceiling(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.rounding_driver(a[0], a[1], f64::ceil, cdiv_q, ceiling2)
+crate::defsubr! {
+    S_SQRT = "sqrt", min 1;
+    fn f_sqrt(it, arg) -> EvalResult {
+        let d = it.extract_float(arg)?;
+        Ok(it.heap.make_float(d.sqrt()))
+    }
 }
-fn f_floor(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.rounding_driver(a[0], a[1], f64::floor, fdiv_q, floor2)
+crate::defsubr! {
+    /// C: `Fabs`.
+    S_ABS = "abs", min 1;
+    fn f_abs(it, arg) -> EvalResult {
+        it.check_number(arg)?;
+        if let Some(n) = arg.as_fixnum() {
+            if n < 0 {
+                return it.make_int(-(n as i128));
+            }
+            return Ok(arg);
+        }
+        if arg.is_float() {
+            let f = it.heap.float_value(arg);
+            if f.is_sign_negative() {
+                return Ok(it.heap.make_float(-f));
+            }
+            return Ok(arg);
+        }
+        let b = it.integer_value(arg);
+        if b.is_negative() {
+            return it.make_integer(-b);
+        }
+        Ok(arg)
+    }
 }
-fn f_round(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.rounding_driver(a[0], a[1], emacs_rint, rounddiv_q, round2)
+crate::defsubr! {
+    /// C: `Ffloat`.
+    S_FLOAT = "float", min 1;
+    fn f_float(it, arg) -> EvalResult {
+        it.check_number(arg)?;
+        if arg.is_float() {
+            return Ok(arg);
+        }
+        let f = it.xfloatint(arg);
+        Ok(it.heap.make_float(f))
+    }
 }
-fn f_truncate(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.rounding_driver(a[0], a[1], identity, tdiv_q, truncate2)
+crate::defsubr! {
+    /// C: `Flogb`.
+    S_LOGB = "logb", min 1;
+    fn f_logb(it, arg) -> EvalResult {
+        it.check_number(arg)?;
+        let value: i64;
+        if arg.is_float() {
+            let f = it.heap.float_value(arg);
+            if f == 0.0 {
+                return Ok(it.heap.make_float(f64::NEG_INFINITY));
+            }
+            if !f.is_finite() {
+                return if f < 0.0 {
+                    Ok(it.heap.make_float(-f))
+                } else {
+                    Ok(arg)
+                };
+            }
+            let (_, e) = frexp(f);
+            value = (e - 1) as i64;
+        } else if let Some(i) = arg.as_fixnum() {
+            if i == 0 {
+                return Ok(it.heap.make_float(f64::NEG_INFINITY));
+            }
+            // C: elogb (eabs (i)) — floor (log2 |i|).
+            value = 63 - i.unsigned_abs().leading_zeros() as i64;
+        } else {
+            value = it.integer_value(arg).bits() as i64 - 1;
+        }
+        Ok(LispObject::from_fixnum(value))
+    }
 }
-fn f_fceiling(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.check_float(a[0])?;
-    Ok(it.heap.make_float(d.ceil()))
+crate::defsubr! {
+    S_CEILING = "ceiling", min 1;
+    fn f_ceiling(it, arg, divisor) -> EvalResult {
+        it.rounding_driver(arg, divisor, f64::ceil, cdiv_q, ceiling2)
+    }
 }
-fn f_ffloor(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.check_float(a[0])?;
-    Ok(it.heap.make_float(d.floor()))
+crate::defsubr! {
+    S_FLOOR = "floor", min 1;
+    fn f_floor(it, arg, divisor) -> EvalResult {
+        it.rounding_driver(arg, divisor, f64::floor, fdiv_q, floor2)
+    }
 }
-fn f_fround(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.check_float(a[0])?;
-    Ok(it.heap.make_float(emacs_rint(d)))
+crate::defsubr! {
+    S_ROUND = "round", min 1;
+    fn f_round(it, arg, divisor) -> EvalResult {
+        it.rounding_driver(arg, divisor, emacs_rint, rounddiv_q, round2)
+    }
 }
-fn f_ftruncate(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let d = it.check_float(a[0])?;
-    Ok(it.heap.make_float(d.trunc()))
+crate::defsubr! {
+    S_TRUNCATE = "truncate", min 1;
+    fn f_truncate(it, arg, divisor) -> EvalResult {
+        it.rounding_driver(arg, divisor, identity, tdiv_q, truncate2)
+    }
+}
+crate::defsubr! {
+    S_FCEILING = "fceiling", min 1;
+    fn f_fceiling(it, arg) -> EvalResult {
+        let d = it.check_float(arg)?;
+        Ok(it.heap.make_float(d.ceil()))
+    }
+}
+crate::defsubr! {
+    S_FFLOOR = "ffloor", min 1;
+    fn f_ffloor(it, arg) -> EvalResult {
+        let d = it.check_float(arg)?;
+        Ok(it.heap.make_float(d.floor()))
+    }
+}
+crate::defsubr! {
+    S_FROUND = "fround", min 1;
+    fn f_fround(it, arg) -> EvalResult {
+        let d = it.check_float(arg)?;
+        Ok(it.heap.make_float(emacs_rint(d)))
+    }
+}
+crate::defsubr! {
+    S_FTRUNCATE = "ftruncate", min 1;
+    fn f_ftruncate(it, arg) -> EvalResult {
+        let d = it.check_float(arg)?;
+        Ok(it.heap.make_float(d.trunc()))
+    }
 }
 
 /// C: `syms_of_floatfns`.
 pub fn syms_of_floatfns(it: &mut Interp) {
-    it.defsubr("acos", 1, 1, f_acos);
-    it.defsubr("asin", 1, 1, f_asin);
-    it.defsubr("atan", 1, 2, f_atan);
-    it.defsubr("cos", 1, 1, f_cos);
-    it.defsubr("sin", 1, 1, f_sin);
-    it.defsubr("tan", 1, 1, f_tan);
-    it.defsubr("isnan", 1, 1, f_isnan);
-    it.defsubr("copysign", 2, 2, f_copysign);
-    it.defsubr("frexp", 1, 1, f_frexp);
-    it.defsubr("ldexp", 2, 2, f_ldexp);
-    it.defsubr("fceiling", 1, 1, f_fceiling);
-    it.defsubr("ffloor", 1, 1, f_ffloor);
-    it.defsubr("fround", 1, 1, f_fround);
-    it.defsubr("ftruncate", 1, 1, f_ftruncate);
-    it.defsubr("exp", 1, 1, f_exp);
-    it.defsubr("expt", 2, 2, f_expt);
-    it.defsubr("log", 1, 2, f_log);
-    it.defsubr("sqrt", 1, 1, f_sqrt);
-    it.defsubr("abs", 1, 1, f_abs);
-    it.defsubr("float", 1, 1, f_float);
-    it.defsubr("logb", 1, 1, f_logb);
-    it.defsubr("ceiling", 1, 2, f_ceiling);
-    it.defsubr("floor", 1, 2, f_floor);
-    it.defsubr("round", 1, 2, f_round);
-    it.defsubr("truncate", 1, 2, f_truncate);
+    it.register_subrs(&[
+        S_ACOS,
+        S_ASIN,
+        S_ATAN,
+        S_COS,
+        S_SIN,
+        S_TAN,
+        S_ISNAN,
+        S_COPYSIGN,
+        S_FREXP,
+        S_LDEXP,
+        S_FCEILING,
+        S_FFLOOR,
+        S_FROUND,
+        S_FTRUNCATE,
+        S_EXP,
+        S_EXPT,
+        S_LOG,
+        S_SQRT,
+        S_ABS,
+        S_FLOAT,
+        S_LOGB,
+        S_CEILING,
+        S_FLOOR,
+        S_ROUND,
+        S_TRUNCATE,
+    ]);
 }
 
 #[cfg(test)]

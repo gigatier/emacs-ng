@@ -49,6 +49,99 @@ pub enum SubrFn {
     Unevalled(SubrUnevalled),
 }
 
+/// A primitive's registration record (C: `struct Lisp_Subr` as filled in
+/// by `DEFUN`): produced by [`defsubr!`] / [`defspecial!`], consumed by
+/// [`Interp::register_subrs`].
+#[derive(Clone, Copy)]
+pub struct SubrDef {
+    pub name: &'static str,
+    pub min_args: i16,
+    pub max_args: i16,
+    pub f: SubrFn,
+}
+
+/// Define a primitive with named arguments (C: `DEFUN`).
+///
+/// ```ignore
+/// defsubr! {
+///     /// C: `Fset_marker`.
+///     S_SET_MARKER = "set-marker", min 2;
+///     fn f_set_marker(it, marker, position, buffer) -> EvalResult {
+///         set_marker_internal(it, marker, position, buffer, false)
+///     }
+/// }
+/// ```
+///
+/// The parameter list fixes `max_args` (the dispatcher pads missing
+/// optional arguments with nil, exactly as `funcall_subr` does), `min`
+/// must not exceed it (checked at compile time), and the record
+/// `S_SET_MARKER` goes into a `register_subrs` table. `&rest ARGS` takes
+/// the whole argument slice (C: `MANY`). Argument *type* checks stay in
+/// the body, in C's order, so error precedence is unchanged.
+#[macro_export]
+macro_rules! defsubr {
+    // &rest: the body receives the argument slice.
+    ($(#[$m:meta])* $def:ident = $name:literal, min $min:literal;
+     $vis:vis fn $f:ident($it:ident, &rest $rest:ident) -> $ret:ty $body:block) => {
+        $(#[$m])*
+        #[allow(unused_variables)]
+        $vis fn $f($it: &mut $crate::Interp, $rest: &[$crate::lisp_core::LispObject]) -> $ret $body
+        #[allow(dead_code)]
+        $vis const $def: $crate::interp::SubrDef = $crate::interp::SubrDef {
+            name: $name,
+            min_args: $min,
+            max_args: $crate::lisp_core::MANY,
+            f: $crate::interp::SubrFn::Args($f),
+        };
+    };
+    // Fixed arity: one named parameter per declared argument.
+    ($(#[$m:meta])* $def:ident = $name:literal, min $min:literal;
+     $vis:vis fn $f:ident($it:ident $(, $arg:ident)*) -> $ret:ty $body:block) => {
+        $(#[$m])*
+        #[allow(unused_variables)]
+        $vis fn $f($it: &mut $crate::Interp, __args: &[$crate::lisp_core::LispObject]) -> $ret {
+            const __N: usize = $crate::defsubr!(@count $($arg)*);
+            let [$($arg),*]: [$crate::lisp_core::LispObject; __N] = match __args.try_into() {
+                Ok(a) => a,
+                Err(_) => unreachable!(concat!("funcall_subr pads ", $name, "'s arguments to max_args")),
+            };
+            $body
+        }
+        #[allow(dead_code)]
+        $vis const $def: $crate::interp::SubrDef = {
+            const MAX: i16 = $crate::defsubr!(@count $($arg)*) as i16;
+            assert!($min <= MAX, "min_args exceeds the parameter count");
+            $crate::interp::SubrDef {
+                name: $name,
+                min_args: $min,
+                max_args: MAX,
+                f: $crate::interp::SubrFn::Args($f),
+            }
+        };
+    };
+    (@count) => { 0usize };
+    (@count $head:ident $($tail:ident)*) => { 1usize + $crate::defsubr!(@count $($tail)*) };
+}
+
+/// Define a special form (C: `DEFUN (..., UNEVALLED, ...)`): the body
+/// receives the unevaluated argument list.
+#[macro_export]
+macro_rules! defspecial {
+    ($(#[$m:meta])* $def:ident = $name:literal, min $min:literal;
+     $vis:vis fn $f:ident($it:ident, $args:ident) -> $ret:ty $body:block) => {
+        $(#[$m])*
+        #[allow(unused_variables)]
+        $vis fn $f($it: &mut $crate::Interp, $args: $crate::lisp_core::LispObject) -> $ret $body
+        #[allow(dead_code)]
+        $vis const $def: $crate::interp::SubrDef = $crate::interp::SubrDef {
+            name: $name,
+            min_args: $min,
+            max_args: $crate::lisp_core::UNEVALLED,
+            f: $crate::interp::SubrFn::Unevalled($f),
+        };
+    };
+}
+
 /// C: `union specbinding`, src/lisp.h — one specpdl entry.
 #[derive(Clone, Debug)]
 pub enum SpecBinding {
@@ -298,6 +391,17 @@ impl Interp {
         let sym = self.heap.intern(name);
         self.heap.symbol_mut(sym).function = subr;
         subr
+    }
+
+    /// Register primitives defined with [`defsubr!`] / [`defspecial!`]
+    /// (C: the `defsubr (&Sfoo)` calls of a `syms_of_*` function).
+    pub fn register_subrs(&mut self, defs: &[SubrDef]) {
+        for d in defs {
+            debug_assert!(
+                d.max_args == MANY || d.max_args == UNEVALLED || d.max_args >= d.min_args
+            );
+            self.defsubr_raw(d.name, d.min_args, d.max_args, d.f);
+        }
     }
 
     pub(crate) fn subr_fn(&self, index: u32) -> SubrFn {
