@@ -450,6 +450,7 @@ pub fn syms_of_lread(it: &mut Interp) {
     it.defvar_lisp(Qload_in_progress, Qnil);
     it.defvar_lisp(Qload_history, Qnil);
     it.defvar_lisp(Qcurrent_load_list, Qnil);
+    syms_of_lread_2(it);
     let v = it.heap.intern("standard-input");
     it.defvar_lisp(v, Qt);
     let v = it.heap.intern("values");
@@ -481,4 +482,49 @@ pub fn syms_of_lread(it: &mut Interp) {
         f_internal_obarray_buckets,
     );
     it.defsubr("load", 1, 5, f_load);
+}
+
+/// C: `Fobarray_clear`.
+fn f_obarray_clear(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let obarray = check_obarray(it, a[0])?;
+    it.heap.obarray_clear(obarray);
+    Ok(Qnil)
+}
+
+/// C: `Fget_load_suffixes` — `load-suffixes` crossed with
+/// `load-file-rep-suffixes`.
+fn f_get_load_suffixes(it: &mut Interp, _a: &[LispObject]) -> EvalResult {
+    let mut lst = Qnil;
+    let mut suffixes = it.var(Qload_suffixes);
+    let mut sit = TailIter::new(suffixes);
+    while let Some(tail) = sit.step(&it.heap) {
+        let suffix = it.heap.car(tail);
+        let exts = it.var(Qload_file_rep_suffixes);
+        let mut eit = TailIter::new(exts);
+        while let Some(etail) = eit.step(&it.heap) {
+            let ext = it.heap.car(etail);
+            let joined = it.concat_to_string(&[suffix, ext])?;
+            lst = it.heap.cons(joined, lst);
+        }
+        it.for_each_tail_end(&eit, exts)?;
+        suffixes = tail;
+    }
+    it.for_each_tail_end(&sit, suffixes)?;
+    it.fnreverse(lst)
+}
+
+/// C: the remaining `syms_of_lread` DEFUNs and variables.
+pub fn syms_of_lread_2(it: &mut Interp) {
+    // C: Vload_suffixes = list2 (".elc", ".el") — this build has no
+    // dynamic modules, so no module suffixes are prepended.
+    let elc = it.heap.make_string(".elc");
+    let el = it.heap.make_string(".el");
+    let suffixes = it.heap.list(&[elc, el]);
+    it.defvar_lisp(Qload_suffixes, suffixes);
+    // C: Vload_file_rep_suffixes = list1 (empty_unibyte_string).
+    let empty = it.heap.make_unibyte_string(b"");
+    let reps = it.heap.list(&[empty]);
+    it.defvar_lisp(Qload_file_rep_suffixes, reps);
+    it.defsubr("obarray-clear", 1, 1, f_obarray_clear);
+    it.defsubr("get-load-suffixes", 0, 0, f_get_load_suffixes);
 }

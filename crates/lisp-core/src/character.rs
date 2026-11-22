@@ -178,6 +178,189 @@ pub fn str_as_unibyte(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
+/// C: `multibyte_length`, src/character.h — the byte length of the valid
+/// multibyte form at the start of BYTES, or 0 if there is none. Unlike
+/// [`bytes_by_char_head`] this validates the whole sequence. ALLOW_8BIT
+/// admits the overlong byte8 forms (0xC0/0xC1 leads). The C version has
+/// an unchecked fast path when enough bytes remain; results are the same.
+pub fn multibyte_length(bytes: &[u8], allow_8bit: bool) -> usize {
+    let pend = bytes.len();
+    if pend < 1 {
+        return 0;
+    }
+    let c = u32::from(bytes[0]);
+    if c < 0x80 {
+        return 1;
+    }
+    if pend < 2 {
+        return 0;
+    }
+    let d = u32::from(bytes[1]);
+    let mut w = ((d & 0xC0) << 2) + c;
+    let lo = if allow_8bit { 0x2C0 } else { 0x2C2 };
+    if lo <= w && w <= 0x2DF {
+        return 2;
+    }
+    if pend < 3 {
+        return 0;
+    }
+    let e = u32::from(bytes[2]);
+    w += (e & 0xC0) << 4;
+    let w1 = w | ((d & 0x20) >> 2);
+    if (0xAE1..=0xAEF).contains(&w1) {
+        return 3;
+    }
+    if pend < 4 {
+        return 0;
+    }
+    let f = u32::from(bytes[3]);
+    w += (f & 0xC0) << 6;
+    let w2 = w | ((d & 0x30) >> 3);
+    if (0x2AF1..=0x2AF7).contains(&w2) {
+        return 4;
+    }
+    if pend < 5 {
+        return 0;
+    }
+    let lw = i64::from(w) + i64::from((u32::from(bytes[4]) & 0xC0) << 8);
+    let w3 = (lw << 24) + (i64::from(d) << 16) + (i64::from(e) << 8) + i64::from(f);
+    if (0xAAF8888080..=0xAAF88FBFBD).contains(&w3) {
+        return 5;
+    }
+    0
+}
+
+/// C: `parse_str_as_multibyte`, src/character.c — how many characters
+/// and bytes the unibyte text BYTES occupies once arranged as multibyte
+/// text by [`str_as_multibyte`] (invalid bytes become 2-byte byte8 forms).
+pub fn parse_str_as_multibyte(bytes: &[u8]) -> (usize, usize) {
+    let mut chars = 0;
+    let mut nbytes = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let n = multibyte_length(&bytes[i..], false);
+        if n > 0 {
+            i += n;
+            nbytes += n;
+        } else {
+            i += 1;
+            nbytes += 2;
+        }
+        chars += 1;
+    }
+    (chars, nbytes)
+}
+
+/// C: `str_as_multibyte`, src/character.c — arrange unibyte text as
+/// multibyte text: bytes that do not form a valid multibyte sequence
+/// become the multibyte forms of raw bytes. Returns the text and its
+/// character count.
+pub fn str_as_multibyte(bytes: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(bytes.len() + bytes.len() / 2);
+    let mut chars = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let n = multibyte_length(&bytes[i..], false);
+        if n > 0 {
+            out.extend_from_slice(&bytes[i..i + n]);
+            i += n;
+        } else {
+            char_string(byte8_to_char(bytes[i]), &mut out);
+            i += 1;
+        }
+        chars += 1;
+    }
+    (out, chars)
+}
+
+/// C: `count_size_as_multibyte`, src/character.c — bytes needed by
+/// [`str_to_multibyte`]: each non-ASCII byte takes two.
+pub fn count_size_as_multibyte(bytes: &[u8]) -> usize {
+    bytes.len() + bytes.iter().filter(|&&b| b >= 0x80).count()
+}
+
+/// C: `str_to_multibyte`, src/character.c — unibyte text to multibyte
+/// text with the same single-byte characters (non-ASCII bytes become
+/// byte8 characters).
+pub fn str_to_multibyte(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(count_size_as_multibyte(bytes));
+    for &c in bytes {
+        if c <= 0x7f {
+            out.push(c);
+        } else {
+            out.push(0xc0 + ((c >> 6) & 1));
+            out.push(0x80 + (c & 0x3f));
+        }
+    }
+    out
+}
+
+/// C: `make_char_multibyte` / `UNIBYTE_TO_CHAR`, src/character.h — the
+/// character a unibyte byte denotes in multibyte text.
+pub const fn make_char_multibyte(c: u32) -> u32 {
+    debug_assert!(c < 0x100);
+    if ascii_char_p(c) {
+        c
+    } else {
+        byte8_to_char(c as u8)
+    }
+}
+
+/// C: `CHAR_TO_BYTE_SAFE`, src/character.h — the byte a character
+/// denotes in unibyte text, or -1 if it denotes none.
+pub const fn char_to_byte_safe(c: u32) -> i32 {
+    if ascii_char_p(c) {
+        c as i32
+    } else if char_byte8_p(c) {
+        char_to_byte8(c) as i32
+    } else {
+        -1
+    }
+}
+
+/// C: `char_resolve_modifier_mask`, src/character.c — reflect the
+/// modifier bits of C into the character code where possible.
+pub fn char_resolve_modifier_mask(c: i64) -> i64 {
+    let mut c = c;
+    let mask = i64::from(CHAR_MODIFIER_MASK);
+    // A non-ASCII character can't reflect modifier bits to the code.
+    if (c & !mask) < 0 || (c & !mask) >= 0x80 {
+        return c;
+    }
+    let shift = i64::from(CHAR_SHIFT);
+    let ctl = i64::from(CHAR_CTL);
+    // For Meta, Shift, and Control modifiers, we need special care.
+    if c & shift != 0 {
+        // Shift modifier is valid only with [A-Za-z].
+        let low = c & 0o377;
+        if (b'A' as i64..=b'Z' as i64).contains(&low) {
+            c &= !shift;
+        } else if (b'a' as i64..=b'z' as i64).contains(&low) {
+            c = (c & !shift) - (b'a' as i64 - b'A' as i64);
+        } else if (c & !mask) <= 0x20 {
+            // Shift modifier for control characters and SPC is ignored.
+            c &= !shift;
+        }
+    }
+    if c & ctl != 0 {
+        // Simulate the code in lread.c.
+        let low = c & 0o377;
+        if low == b' ' as i64 {
+            // Allow `\C- ' and `\C-?'.
+            c &= !0o177 & !ctl;
+        } else if low == b'?' as i64 {
+            c = 0o177 | (c & !0o177 & !ctl);
+        } else if (0o101..=0o132).contains(&(c & 0o137)) {
+            // ASCII control chars are made from letters (both cases),
+            // as well as the non-letters within 0100...0137.
+            c &= 0o37 | (!0o177 & !ctl);
+        } else if (0o100..=0o137).contains(&(c & 0o177)) {
+            c &= 0o37 | (!0o177 & !ctl);
+        }
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

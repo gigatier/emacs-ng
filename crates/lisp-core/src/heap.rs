@@ -24,7 +24,7 @@
 use crate::arena::Arena;
 use crate::cons::Cons;
 use crate::hashtable::Weakness;
-use crate::obarray::{INITIAL_OBARRAY_BITS, OBARRAY_MAX_BITS, Obarray};
+use crate::obarray::{INITIAL_OBARRAY_BITS, OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BITS, Obarray};
 use crate::object::{LispObject, LispType, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM, SymbolIdx};
 use crate::string::LispString;
 use crate::symbol::{
@@ -68,8 +68,22 @@ impl GcStats {
     }
 }
 
+/// C: the `*_consed` counters of src/alloc.c (`memory-use-counts`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ConsedCounts {
+    pub cons_cells: u64,
+    pub floats: u64,
+    pub vector_cells: u64,
+    pub symbols: u64,
+    pub string_chars: u64,
+    pub intervals: u64,
+    pub strings: u64,
+}
+
 /// The Lisp heap: typed arenas, the initial obarray, GC bookkeeping.
 pub struct Heap {
+    /// C: `cons_cells_consed` and friends.
+    pub consed: ConsedCounts,
     pub(crate) symbols: Arena<Symbol>,
     pub(crate) conses: Arena<Cons>,
     pub(crate) strings: Arena<LispString>,
@@ -106,6 +120,7 @@ impl Heap {
     /// src/lread.c).
     pub fn new() -> Self {
         let mut heap = Heap {
+            consed: ConsedCounts::default(),
             symbols: Arena::new(),
             conses: Arena::new(),
             strings: Arena::new(),
@@ -177,6 +192,7 @@ impl Heap {
     /// C: `Fcons`, src/alloc.c.
     pub fn cons(&mut self, car: LispObject, cdr: LispObject) -> LispObject {
         self.account_alloc(size_of::<Cons>());
+        self.consed.cons_cells += 1;
         let idx = self.conses.alloc(Cons { car, cdr });
         LispObject::from_cons_index(crate::object::ConsIdx(idx))
     }
@@ -195,6 +211,7 @@ impl Heap {
     /// equal floats are never `eq`, as in C.
     pub fn make_float(&mut self, value: f64) -> LispObject {
         self.account_alloc(size_of::<f64>());
+        self.consed.floats += 1;
         let idx = self.floats.alloc(value);
         LispObject::from_float_index(crate::object::FloatIdx(idx))
     }
@@ -215,6 +232,8 @@ impl Heap {
     /// C: `make_unibyte_string`, src/alloc.c.
     pub fn make_unibyte_string(&mut self, bytes: &[u8]) -> LispObject {
         self.account_alloc(size_of::<LispString>() + bytes.len());
+        self.consed.strings += 1;
+        self.consed.string_chars += bytes.len() as u64;
         let idx = self.strings.alloc(LispString {
             nchars: bytes.len(),
             data: bytes.to_vec(),
@@ -229,6 +248,8 @@ impl Heap {
     pub fn make_multibyte_string(&mut self, bytes: Vec<u8>, nchars: usize) -> LispObject {
         debug_assert!(nchars <= bytes.len());
         self.account_alloc(size_of::<LispString>() + bytes.len());
+        self.consed.strings += 1;
+        self.consed.string_chars += bytes.len() as u64;
         let idx = self.strings.alloc(LispString {
             nchars,
             data: bytes,
@@ -258,6 +279,7 @@ impl Heap {
     /// C: `make_vector` / `Fmake_vector`, src/alloc.c.
     pub fn make_vector(&mut self, length: usize, init: LispObject) -> LispObject {
         self.account_alloc(size_of::<Vectorlike>() + length * size_of::<LispObject>());
+        self.consed.vector_cells += length as u64;
         let idx = self.vectors.alloc(Vectorlike::Normal(vec![init; length]));
         LispObject::from_vector_index(crate::object::VectorIdx(idx))
     }
@@ -364,6 +386,7 @@ impl Heap {
     pub fn make_symbol(&mut self, name: LispObject) -> LispObject {
         assert!(name.is_string(), "make-symbol: NAME must be a string");
         self.account_alloc(size_of::<Symbol>());
+        self.consed.symbols += 1;
         // C: init_symbol defaults.
         let idx = self.symbols.alloc(Symbol {
             name,
@@ -617,6 +640,14 @@ impl Heap {
             Vectorlike::Obarray(o) => o,
             other => panic!("not an obarray: {other:?}"),
         }
+    }
+
+    /// C: `Fobarray_clear`, src/lread.c — remove all symbols: back to the
+    /// default bucket count, every bucket empty. (Like C, the contained
+    /// symbols' interned status is not touched.)
+    pub fn obarray_clear(&mut self, obarray: LispObject) {
+        let o = self.obarray_mut(obarray);
+        *o = Obarray::with_bits(OBARRAY_DEFAULT_BITS);
     }
 
     fn obarray_mut(&mut self, obarray: LispObject) -> &mut Obarray {

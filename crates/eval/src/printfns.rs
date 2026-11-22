@@ -10,7 +10,7 @@ use lisp_core::character::string_char_and_length;
 use lisp_core::*;
 use reader::{PrintFlags, prin1_to_bytes, princ_to_bytes};
 
-use crate::interp::{EvalResult, Interp};
+use crate::interp::{EvalResult, Interp, Unwind};
 
 impl Interp {
     /// The print.c flag variables as the printer wants them.
@@ -228,17 +228,40 @@ fn f_prin1_to_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
 fn f_error_message_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     it.error_message_string(a[0])
 }
+/// C: `printchar`'s `CHAR_STRING (ch, str)` on an `int` argument taken
+/// from a fixnum: the value is truncated to 32 bits, modifier bits are
+/// resolved (`char_string`), and a code above `MAX_CHAR` signals
+/// "Invalid character: %x".
+fn fixnum_char_bytes(it: &mut Interp, character: LispObject) -> Result<Vec<u8>, Unwind> {
+    use lisp_core::character::{
+        CHAR_MODIFIER_MASK, MAX_CHAR, char_resolve_modifier_mask, char_string,
+    };
+    let n = it.check_fixnum(character)?;
+    let mut c = n as i32 as u32;
+    if c & CHAR_MODIFIER_MASK != 0 {
+        c = char_resolve_modifier_mask(i64::from(c)) as u32;
+        // If C still has any modifier bits, just ignore it.
+        c &= !CHAR_MODIFIER_MASK;
+    }
+    if c > MAX_CHAR {
+        let msg = format!("Invalid character: {c:x}");
+        return Err(it.error(&msg));
+    }
+    let mut bytes = Vec::new();
+    char_string(c, &mut bytes);
+    Ok(bytes)
+}
+
 /// C: `Fexternal_debugging_output` — write CHARACTER to stderr.
 fn f_external_debugging_output(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let c = it.check_character(a[0])?;
-    let mut bytes = Vec::new();
-    lisp_core::character::char_string(c, &mut bytes);
+    let bytes = fixnum_char_bytes(it, a[0])?;
     it.write_to_stream(Qexternal_debugging_output, &bytes)?;
     Ok(a[0])
 }
 
 /// C: `syms_of_print` (ported subset).
 pub fn syms_of_print(it: &mut Interp) {
+    syms_of_print_2(it);
     it.defvar_lisp(Qstandard_output, Qt);
     it.defvar_lisp(Qprint_length, Qnil);
     it.defvar_lisp(Qprint_level, Qnil);
@@ -267,4 +290,23 @@ pub fn syms_of_print(it: &mut Interp) {
         1,
         f_external_debugging_output,
     );
+}
+
+/// C: `Fwrite_char` — output CHARACTER to PRINTCHARFUN.
+fn f_write_char(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let bytes = fixnum_char_bytes(it, a[0])?;
+    it.write_to_stream(a[1], &bytes)?;
+    Ok(a[0])
+}
+
+/// C: `Fflush_standard_output`.
+fn f_flush_standard_output(it: &mut Interp, _a: &[LispObject]) -> EvalResult {
+    it.flush_out();
+    Ok(Qnil)
+}
+
+/// C: the remaining `syms_of_print` DEFUNs.
+pub fn syms_of_print_2(it: &mut Interp) {
+    it.defsubr("write-char", 1, 2, f_write_char);
+    it.defsubr("flush-standard-output", 0, 0, f_flush_standard_output);
 }

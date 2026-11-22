@@ -2,30 +2,41 @@
 
 ## Current status
 
-**Phase 2 (evaluator) — in progress; core, numbers and hash-table
-slices green (2026-11-21).** `crates/eval` evaluates Elisp: `eval_sub`,
-funcall/apply, interpreted closures, dynamic + lexical binding, the
-specpdl, catch/throw, condition-case, handler-bind, signals with C's
-handler search, all of eval.c's special forms, data.c with full
-bignum/float arithmetic, all of floatfns.c, the list/plist/equality/
-mapping core of fns.c plus its hash tables (C's exact layout, weak
-tables swept by the GC, `#s(hash-table …)` read/print), and the
+**Phase 2 (evaluator) — in progress; core, numbers, hash-table and
+string slices green (2026-11-21).** `crates/eval` evaluates Elisp:
+`eval_sub`, funcall/apply, interpreted closures, dynamic + lexical
+binding, the specpdl, catch/throw, condition-case, handler-bind,
+signals with C's handler search, all of eval.c's special forms, data.c
+with full bignum/float arithmetic, all of floatfns.c, fns.c except its
+buffer-dependent functions (hash tables with C's exact layout and weak
+tables swept by the GC, the string family, base64, md5/sha), and the
 alloc.c/print.c/lread.c primitives a REPL needs. The golden corpus
-(`tests/golden/*.el`, 8 files, 960 forms incl. error cases) is
+(`tests/golden/*.el`, 9 files, 1069 forms incl. error cases) is
 **byte-identical** to the 30.2 oracle, also under GC stress
 (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
 reached (Phase 1: 106/106 corpus files byte-identical).
-Size check (2026-11-21): 31.8K lines of Rust against the 40.6K lines
+Size check (2026-11-21): 36.6K lines of Rust against the 40.6K lines
 of C in scope for Phases 0–2 (lisp.h, alloc.c, lread.c, print.c,
 eval.c, data.c, fns.c, floatfns.c, bignum.c); the whole C core is
-559K lines. DEFUN coverage by C file: eval.c 38/50, data.c 103/120,
-fns.c 94/107, floatfns.c 25/25, alloc.c 11/22, print.c 6/11,
-lread.c 9/20, character.c 4/10 — the gaps are listed under "Deferred"
-below with the reason for each.
-Next Phase 2 slices, in order: rest of fns.c (string ops, base64,
-secure-hash); `format`/`format-message` (editfns.c, needed by subr.el);
-then the stretch goal — `load` byte-run.el, backquote.el, subr.el and
-run the corpus with `defun`/`defmacro`/`lambda` available.
+559K lines. DEFUN coverage by C file (313 subrs defined; counted by
+name against the C `DEFUN`s): eval.c 44/50, data.c 103/120,
+fns.c 98/107, floatfns.c 25/25, alloc.c 15/22, print.c 9/11,
+lread.c 12/20, character.c 7/10 — every gap is listed under "Deferred"
+below with its reason (an earlier figure of 94/107 for fns.c was an
+overcount from a grep that missed multi-line registrations).
+**Bootstrap probe:** `byte-run.el` and `backquote.el` load, so `defun`
+and `defmacro` work. `subr.el` stops on keymap construction
+(`make-keymap`, `make-sparse-keymap`, `define-key`,
+`set-keymap-parent`, `use-global-map`, `current-global-map`),
+`make-variable-buffer-local`, `format-message`, and the variables
+`system-type`, `emacs-version`, `minibuffer-local-map` — nothing else
+in its load path is missing (measured by stubbing those and reloading).
+Next Phase 2 slices, in order: `format`/`format-message`/`message`
+(editfns.c + doprnt.c); eval.c's `backtrace-*` family (debug-early.el
+is the first file loadup loads); bool-vectors (alloc.c + data.c + the
+`#&` read syntax). Then Phase 3, whose char-tables and buffer-locals
+(with a minimal keymap-construction subset of keymap.c) are what
+`subr.el` needs.
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
   gitignored).
@@ -413,12 +424,36 @@ doublings, interleaved uninterns):
       and the old `(sort SEQ PRED)` form; stable merge sort; `:reverse`
       keeps equal elements in order like sort.c; `value<` subset
 - [x] `featurep provide require` (`require` via `load`)
+- [x] String family (`strfns.rs`): `string-distance compare-strings
+      string-version-lessp` (gnulib `filevercmp` ported in
+      `filevercmp.rs`), `string-collate-lessp/-equalp` (the Darwin build
+      fallback, see divergences), `string-make-multibyte/-unibyte
+      string-as-multibyte/-unibyte string-to-multibyte/-unibyte`
+      (character.c's `multibyte_length`, `parse_str_as_multibyte`,
+      `str_as_multibyte`, `str_to_multibyte` ported in lisp-core),
+      `clear-string` (incl. C's empty-multibyte quirk), `value<`
+      (`value_cmp` with C's `type-mismatch` data), `widget-put/-get/
+      -apply`, `base64-encode-string base64url-encode-string
+      base64-decode-string` (tables and both state machines ported),
+      `secure-hash-algorithms secure-hash md5` over strings (gnulib's
+      md5/sha1/sha224/sha256/sha384/sha512 ported in `digest.rs`, pure
+      Rust, FIPS/RFC vectors as unit tests), `string-search`,
+      `object-intervals` (strings), `string_cmp`
+- [x] character.c: `unibyte-char-to-multibyte multibyte-char-to-unibyte
+      char-resolve-modifiers` (`char_resolve_modifier_mask` in lisp-core)
 
 ### Ported from alloc.c / print.c / lread.c (REPL needs)
 
 - [x] `cons list vector make-vector make-list make-string make-symbol
       record make-record purecopy garbage-collect` (return value has C's
-      shape with our counts)
+      shape with our counts), `make-byte-code make-closure
+      garbage-collect-maybe memory-use-counts` (the `*_consed` counters
+      live on `Heap::consed`)
+- [x] `write-char flush-standard-output` (and `external-debugging-output`
+      now follows `CHECK_FIXNUM` + `char_string`'s truncation / "Invalid
+      character: %x" exactly), `obarray-clear`, `get-load-suffixes`
+      with `load-suffixes` = `(".elc" ".el")` (no dynamic-module
+      suffixes: this build has no modules) and `load-file-rep-suffixes`
 - [x] `prin1 princ print terpri prin1-to-string error-message-string
       external-debugging-output`, `print_error_message` (file-error /
       end-of-file / user-error princ rule, "peculiar error"), streams:
@@ -438,9 +473,14 @@ doublings, interleaved uninterns):
 ### Differential coverage
 
 - `crates/eval/tests/golden.rs`: every `tests/golden/*.el` through
-  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 8/8 files
+  `remacs-eval --golden` vs `emacs -Q --batch -l driver.el` — 9/9 files
   identical (special-forms 108 forms, functions 162, data 140, fns 164,
-  printing 69, bignum 99, floatfns 78, hash 140).
+  printing 69, bignum 99, floatfns 78, hash 140, strings 109).
+- Two forms were dropped from the corpus because they cannot be
+  compared: `(make-closure #'(lambda (x) x) 1)` aborts GNU Emacs
+  itself (SIGABRT: `ASIZE` on an interpreted closure's cons
+  environment), and `(garbage-collect-maybe N)` depends on allocator
+  state (under GC stress every safepoint resets the consing counter).
 - GC stress (`REMACS_GC_STRESS=1`) over the same corpus: identical.
 - Emacs's own ERT suites (`emacs/test/src/*-tests.el`: fns 742
   `should` forms, data 241, lread 145, print 109, floatfns 65, eval 60)
@@ -458,10 +498,25 @@ doublings, interleaved uninterns):
 
 - `internal_equal`'s depth-10 cycle table is a Rust `HashMap` (eq-keyed
   like C's table; not Lisp-visible).
-- fns.c remainder: `string-to-multibyte` family, `compare-strings`,
-  `string-version-lessp`, `string-distance`, `string-search`,
-  `base64-*`, `secure-hash`/`md5`, `clear-string`, `locale-info`,
-  `yes-or-no-p`, `load-average`, `line-number-at-pos`, `object-intervals`.
+- fns.c remainder, all buffer- or OS-dependent: `base64-encode-region`,
+  `base64url-encode-region`, `base64-decode-region`, `buffer-hash`,
+  `buffer-line-statistics`, `line-number-at-pos`, `object-intervals` on
+  buffers, `secure-hash`/`md5` on buffers (Phase 3); `locale-info`
+  (`setlocale`/`nl_langinfo`), `load-average` (sysdep) and
+  `yes-or-no-p` (minibuffer) — Phases 5/7.
+- alloc.c: `make-bool-vector`/`bool-vector` (the bool-vector type, with
+  data.c's eight `bool-vector-*` operations and the `#&N"…"` read
+  syntax — next slice), `make-marker` (Phase 3), `make-finalizer`,
+  `malloc-info`/`malloc-trim`/`memory-info` (OS).
+- print.c: `print--preprocess` (print-circle; hash tables now make it
+  possible), `redirect-debugging-output` (Phase 7).
+- lread.c: `eval-buffer`/`eval-region` (Phase 3), `read-char`,
+  `read-char-exclusive`, `read-event` (Phase 5), `locate-file-internal`
+  (Phase 7), `read-positioning-symbols` and
+  `lread--substitute-object-in-subtree` (symbols with position are not
+  modeled).
+- character.c: `char-width`/`string-width` (need `char-width-table`,
+  Phase 3/4), `get-byte` (buffers).
 - eval.c: `backtrace-*`, `mapbacktrace`, `backtrace-eval`,
   `backtrace--locals`, `debug-on-error`/debugger entry, the autoload
   queue undo (`un_autoload`), `signal-hook-function`.
@@ -489,6 +544,19 @@ doublings, interleaved uninterns):
   objects differ from a given Emacs run — as they differ between two
   Emacs runs. Fixnums, floats, bignums, strings and structures of
   those hash identically (corpus-pinned).
+- `compare-strings` with IGNORE-CASE upcases ASCII only: `Fupcase` on a
+  character needs the case tables (casefiddle.c + characters.el,
+  Phase 4). `string-collate-lessp`/`-equalp` implement the build
+  without `__STDC_ISO_10646__` — Darwin's libc does not define it, so
+  the reference Emacs on this machine is exactly that: `string-lessp`/
+  `string-equal` with LOCALE and IGNORE-CASE ignored (corpus-pinned).
+  On glibc Emacs would collate with `wcscoll`; not ported.
+- `secure-hash`/`md5` encode a multibyte string with the UTF-8 family
+  only (nil = the preferred system = utf-8 under this machine's
+  `LANG`); any other coding-system symbol signals
+  `coding-system-error` until coding systems arrive (Phase 7).
+- `object-intervals` returns nil for a string whose properties were all
+  removed, where C still reports its (nil-plist) interval tree.
 - A `#s(hash-table test USER …)` literal: C's reader calls the user
   hash function while reading. Our reader has no evaluator, so the
   pairs are stored unhashed (`HashTable::frozen`) and the evaluator

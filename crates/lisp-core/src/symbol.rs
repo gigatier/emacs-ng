@@ -376,6 +376,18 @@ builtin_symbols! {
     (integer_width, Qinteger_width, "integer-width"),
     (Crehash_size, QCrehash_size, ":rehash-size"),
     (Crehash_threshold, QCrehash_threshold, ":rehash-threshold"),
+    (md5, Qmd5, "md5"),
+    (sha1, Qsha1, "sha1"),
+    (sha224, Qsha224, "sha224"),
+    (sha256, Qsha256, "sha256"),
+    (sha384, Qsha384, "sha384"),
+    (sha512, Qsha512, "sha512"),
+    (widget_type, Qwidget_type, "widget-type"),
+    (raw_text, Qraw_text, "raw-text"),
+    (utf_8, Qutf_8, "utf-8"),
+    (coding_system_error, Qcoding_system_error, "coding-system-error"),
+    (load_suffixes, Qload_suffixes, "load-suffixes"),
+    (load_file_rep_suffixes, Qload_file_rep_suffixes, "load-file-rep-suffixes"),
 }
 
 /// Number of builtin symbols; the first `N_BUILTIN_SYMBOLS` arena slots

@@ -39,13 +39,16 @@
 
 pub mod alloc;
 pub mod data;
+pub mod digest;
 pub mod errors;
 pub mod eval;
+pub mod filevercmp;
 pub mod floatfns;
 pub mod fns;
 pub mod hash;
 pub mod interp;
 pub mod lread;
 pub mod printfns;
+pub mod strfns;
 
 pub use interp::{EvalResult, Interp, Output, Unwind};

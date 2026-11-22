@@ -38,7 +38,7 @@ pub use hashtable::{
     HashHash, HashIdx, HashTable, HashTableArgError, HashTableArgParser, HashTableError,
     HashTableTest, StdTest, Weakness,
 };
-pub use heap::{GC_DEFAULT_THRESHOLD, GcStats, Heap, ObLookup};
+pub use heap::{ConsedCounts, GC_DEFAULT_THRESHOLD, GcStats, Heap, ObLookup};
 pub use obarray::{
     OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BITS, Obarray, reduce_emacs_uint_to_hash_hash, sxhash_combine,
 };

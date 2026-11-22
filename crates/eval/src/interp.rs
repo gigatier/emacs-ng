@@ -188,6 +188,7 @@ impl Interp {
         crate::data::syms_of_data(&mut it);
         crate::fns::syms_of_fns(&mut it);
         crate::hash::syms_of_hash(&mut it);
+        crate::strfns::syms_of_strfns(&mut it);
         crate::floatfns::syms_of_floatfns(&mut it);
         crate::alloc::syms_of_alloc(&mut it);
         crate::printfns::syms_of_print(&mut it);

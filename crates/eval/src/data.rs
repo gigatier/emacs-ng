@@ -853,7 +853,7 @@ impl Interp {
 
     /// C: `mpz_cmp_d` — compare the integer B with the finite double F:
     /// -1, 0, 1.
-    fn bignum_cmp_double(b: &BigInt, f: f64) -> i64 {
+    pub(crate) fn bignum_cmp_double(b: &BigInt, f: f64) -> i64 {
         debug_assert!(f.is_finite());
         let fl = f.floor();
         let fb = BigInt::from_f64(fl).expect("finite");

@@ -1420,8 +1420,18 @@ impl Interp {
             }
         } else {
             syms_left = self.heap.vector_ref(fun, CLOSURE_ARGLIST);
-            if syms_left.is_fixnum() {
-                return Err(self.error("Byte-code arity decoding is not supported"));
+            if let Some(at) = syms_left.as_fixnum() {
+                // C: get_byte_code_arity — the packed NNNNNNNRMMMMMMM
+                // argument descriptor of a byte-code function.
+                let rest = at & 128 != 0;
+                let mandatory = at & 127;
+                let nonrest = at >> 8;
+                let max = if rest {
+                    Qmany
+                } else {
+                    LispObject::from_fixnum(nonrest)
+                };
+                return Ok(self.heap.cons(LispObject::from_fixnum(mandatory), max));
             }
         }
         let mut minargs = 0i64;

@@ -335,6 +335,8 @@ pub fn syms_of_errors(it: &mut Interp) {
     let msg = it.heap.make_string("error");
     it.put_no_quit(Qerror, Qerror_conditions, error_tail);
     it.put_no_quit(Qerror, Qerror_message, msg);
+    // C: syms_of_coding, src/coding.c.
+    it.define_error(Qcoding_system_error, "Invalid coding system", Qerror);
 
     // PUT_ERROR (sym, tail, msg): conditions = (sym . tail).
     let put_error = |it: &mut Interp, sym: LispObject, tail: LispObject, msg: &str| {

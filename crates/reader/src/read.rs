@@ -596,7 +596,7 @@ impl<'h, 's> Reader<'h, 's> {
         // circular-list on a cycle.
         let mut it = lisp_core::TailIter::new(data);
         let mut data_len = 0usize;
-        while it.step(&self.heap).is_some() {
+        while it.step(self.heap).is_some() {
             data_len += 1;
         }
         if it.cycle {
