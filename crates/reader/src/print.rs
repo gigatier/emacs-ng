@@ -282,6 +282,10 @@ impl<'h> Printer<'h> {
                             HashTable(LispObject, lisp_core::Weakness, bool, usize),
                             /// size in bits, data bytes
                             BoolVector(usize, Vec<u8>),
+                            /// the buffer's name, or None once killed
+                            Buffer(Option<LispObject>),
+                            /// insertion type; (position, buffer name) if attached
+                            Marker(bool, Option<(usize, LispObject)>),
                         }
                         let kind = match self.heap.vectorlike(obj) {
                             // C: print_stack_push_vector ("[", "]", ...)
@@ -303,6 +307,25 @@ impl<'h> Printer<'h> {
                             Vectorlike::BoolVector(bv) => {
                                 Kind::BoolVector(bv.size, bv.data.clone())
                             }
+                            Vectorlike::Buffer(b) => Kind::Buffer(if b.is_live() {
+                                Some(b.bvar(lisp_core::BufferSlot::Name))
+                            } else {
+                                None
+                            }),
+                            Vectorlike::Marker(m) => Kind::Marker(
+                                m.insertion_type,
+                                if m.buffer.is_nil() {
+                                    None
+                                } else {
+                                    Some((
+                                        m.charpos,
+                                        self.heap
+                                            .buffer(m.buffer)
+                                            .map(|b| b.bvar(lisp_core::BufferSlot::Name))
+                                            .unwrap_or(LispObject::NIL),
+                                    ))
+                                },
+                            ),
                         };
                         match kind {
                             Kind::Bignum(s) => {
@@ -311,6 +334,35 @@ impl<'h> Printer<'h> {
                             }
                             Kind::BoolVector(size, data) => {
                                 self.print_bool_vector(size, &data);
+                                self.depth -= 1;
+                            }
+                            Kind::Buffer(name) => {
+                                // C: PVEC_BUFFER in print_vectorlike_unreadable.
+                                match name {
+                                    None => self.print_str("#<killed buffer>"),
+                                    Some(name) if escapeflag => {
+                                        self.print_str("#<buffer ");
+                                        self.print_object(name, false);
+                                        self.printchar('>' as u32);
+                                    }
+                                    Some(name) => self.print_object(name, false),
+                                }
+                                self.depth -= 1;
+                            }
+                            Kind::Marker(insertion_type, at) => {
+                                // C: PVEC_MARKER in print_vectorlike_unreadable.
+                                self.print_str("#<marker ");
+                                if insertion_type {
+                                    self.print_str("(moves after insertion) ");
+                                }
+                                match at {
+                                    None => self.print_str("in no buffer"),
+                                    Some((pos, name)) => {
+                                        self.print_str(&format!("at {pos} in "));
+                                        self.print_object(name, false);
+                                    }
+                                }
+                                self.printchar('>' as u32);
                                 self.depth -= 1;
                             }
                             Kind::HashTable(test_name, weakness, purecopy, count) => {

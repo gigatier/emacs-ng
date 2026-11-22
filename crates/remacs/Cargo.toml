@@ -10,6 +10,7 @@ description = "The remacs binary: wires every phase crate's primitives into one 
 workspace = true
 
 [dependencies]
+buffer = { path = "../buffer" }
 eval = { path = "../eval" }
 lisp-core = { path = "../lisp-core" }
 reader = { path = "../reader" }

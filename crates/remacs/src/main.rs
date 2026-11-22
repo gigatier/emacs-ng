@@ -33,6 +33,8 @@ fn main() {
 fn real_main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut it = Interp::new();
+    // C: main → init_buffer_once … syms_of_buffer … init_buffer.
+    buffer::init(&mut it);
     let mut i = 0;
     let mut code = 0;
     while i < args.len() {
@@ -123,7 +125,11 @@ fn report_uncaught(it: &mut Interp, u: Unwind) -> i32 {
     255
 }
 
-/// The `--golden` driver (see module docs).
+/// The `--golden` driver (see module docs). Mirrors `tests/golden/driver.el`:
+/// the file's text is inserted into a fresh `" *temp*"` buffer (C:
+/// `with-temp-buffer` + `insert-file-contents`), which stays current while
+/// each form read from it with `read` is evaluated — so point and the
+/// current buffer are what the forms see under the real Emacs too.
 fn golden(it: &mut Interp, file: &str) -> i32 {
     let src = match std::fs::read_to_string(file) {
         Ok(s) => s,
@@ -132,29 +138,31 @@ fn golden(it: &mut Interp, file: &str) -> i32 {
             return 66;
         }
     };
-    let mut pos = 0usize;
+    // (with-temp-buffer ...): a hidden buffer with buffer hooks inhibited.
+    let name = it.heap.make_string(" *temp*");
+    let temp = match buffer::buffer::get_buffer_create(it, name, Qt) {
+        Ok(b) => b,
+        Err(u) => return report_uncaught(it, u),
+    };
+    if let Err(u) = buffer::buffer::set_buffer(it, temp) {
+        return report_uncaught(it, u);
+    }
+    // (insert-file-contents FILE): the decoded text, point at the start.
+    if let Err(u) = buffer::insdel::insert(it, src.as_bytes()) {
+        return report_uncaught(it, u);
+    }
+    buffer::editfns::set_point(it, lisp_core::BEG);
     loop {
-        let next = reader::read_next_form(&mut it.heap, &src, pos);
-        let form = match next {
-            Ok(None) => break,
-            Ok(Some((form, new_pos))) => {
-                pos = new_pos;
-                // C: the reader itself ran Fputhash for user-test tables;
-                // ours defers that to here (still inside `read`, outside
-                // the driver's condition-case).
-                if let Err(u) = it.thaw_read_object(form) {
-                    return report_uncaught(it, u);
-                }
-                form
+        // (read (current-buffer)) — outside the per-form condition-case,
+        // inside the driver's end-of-file handler.
+        let form = match it.read_from_buffer(temp) {
+            Ok(form) => form,
+            Err(Unwind::Signal { error, .. })
+                if error.is_cons() && it.heap.car(error) == lisp_core::Qend_of_file =>
+            {
+                break;
             }
-            Err(reader::ReadError::EndOfFile) => break,
-            Err(e) => {
-                // driver.el stops at end-of-file; other read errors are
-                // uncaught there too (they happen in `read`, outside the
-                // condition-case).
-                let u = it.read_error_to_unwind(e);
-                return report_uncaught(it, u);
-            }
+            Err(u) => return report_uncaught(it, u),
         };
         it.push_root(form);
         let idx = it.push_handler_pub(HandlerKind::ConditionCase { conditions: Qt });

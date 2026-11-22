@@ -72,3 +72,17 @@ To run a single file by hand:
 cargo run -q -p eval --bin remacs-eval -- --golden tests/golden/data.el > /tmp/ours.txt
 diff /tmp/ours.txt /tmp/oracle.txt
 ```
+
+## Buffer forms (Phase 3)
+
+- Every form that calls `set-buffer` must restore the current buffer
+  (`save-current-buffer`, `save-excursion`): the oracle driver reads the
+  next form from the current buffer.
+- Buffers whose names start with a space have undo disabled; others run
+  `undo-auto--undoable-change` on every change, which GNU Emacs defines
+  in simple.el — give it (and `uniquify--rename-buffer-advice`,
+  `fundamental-mode`, `kill-buffer-hook`) the same no-op definition at
+  the top of the file so both sides run identical hooks.
+- Do not print `(buffer-list)` itself or depend on which buffer becomes
+  current after killing the current one (GNU Emacs -Q has `*Messages*`
+  and minibuffers; we have `*scratch*` and the driver's `" *temp*"`).

@@ -52,11 +52,11 @@ pub enum SubrFn {
 /// C: `union specbinding`, src/lisp.h — one specpdl entry.
 #[derive(Clone, Debug)]
 pub enum SpecBinding {
-    /// C: `SPECPDL_LET` (and, until Phase 3 gives them distinct
-    /// behavior, the `LET_LOCAL`/`LET_DEFAULT` subkinds).
+    /// C: `SPECPDL_LET`, `SPECPDL_LET_LOCAL`, `SPECPDL_LET_DEFAULT`.
     Let {
         symbol: LispObject,
         old_value: LispObject,
+        kind: LetKind,
     },
     /// C: `SPECPDL_UNWIND` with `prog_ignore` — `unwind-protect` forms.
     UnwindForms { forms: LispObject, eval_depth: i64 },
@@ -82,6 +82,19 @@ pub enum SpecBinding {
         /// into `args`.
         pending: Vec<LispObject>,
     },
+}
+
+/// The three `let` flavors of the specpdl (C: `SPECPDL_LET`,
+/// `SPECPDL_LET_LOCAL`, `SPECPDL_LET_DEFAULT`), the latter two carrying
+/// the buffer that was current when the binding was made (C: `where`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LetKind {
+    /// A plain dynamic binding.
+    Plain,
+    /// A binding of a variable that is buffer-local in `where`.
+    Local(LispObject),
+    /// A binding of the default value of a buffer-local variable.
+    Default(LispObject),
 }
 
 /// C: `enum handlertype`, src/lisp.h.
@@ -161,6 +174,16 @@ pub struct Interp {
     /// C: `noninteractive_need_newline`, src/xdisp.c — stdout output since
     /// the last message; batch `message` emits a newline first.
     pub(crate) noninteractive_need_newline: bool,
+    /// C: `current_buffer`, src/buffer.c — nil until the buffer crate's
+    /// `init_buffer` creates `*scratch*`.
+    pub current_buffer: LispObject,
+    /// C: `buffer_local_symbols` — the variable symbol of each `BVAR`
+    /// slot that `DEFVAR_PER_BUFFER` declared (nil otherwise).
+    pub per_buffer_symbols: Vec<LispObject>,
+    /// Rooted Lisp globals owned by later crates (C: the `staticpro`'d
+    /// file-scope variables of buffer.c, insdel.c, undo.c, ...), see
+    /// [`Interp::register_global`].
+    pub globals: Vec<LispObject>,
     pub out: Output,
 }
 
@@ -190,6 +213,9 @@ impl Interp {
             gc_stress,
             gc_inhibited: 0,
             noninteractive_need_newline: false,
+            current_buffer: Qnil,
+            per_buffer_symbols: vec![Qnil; lisp_core::N_BUFFER_SLOTS],
+            globals: Vec::new(),
             out: Output::Stdout(std::io::BufWriter::new(std::io::stdout())),
         };
         crate::errors::syms_of_errors(&mut it);
@@ -300,6 +326,54 @@ impl Interp {
         s.declared_special = true;
     }
 
+    /// C: `DEFVAR_PER_BUFFER` (`defvar_per_buffer`, src/buffer.c) — a
+    /// built-in variable whose value lives in SLOT of the current buffer.
+    pub fn defvar_per_buffer(
+        &mut self,
+        sym: LispObject,
+        slot: lisp_core::BufferSlot,
+        predicate: LispObject,
+    ) {
+        // C: a DEFVAR_PER_BUFFER on a slot without a buffer_local_flags
+        // entry aborts.
+        assert!(
+            slot.local_flag() != 0,
+            "DEFVAR_PER_BUFFER on a never-local slot"
+        );
+        let s = self.heap.symbol_mut(sym);
+        s.redirect = lisp_core::Redirect::Forwarded(lisp_core::Fwd::BufferObj { slot, predicate });
+        s.declared_special = true;
+        self.per_buffer_symbols[slot as usize] = sym;
+    }
+
+    /// Register a GC-rooted global slot holding VALUE and return its
+    /// index (C: `staticpro (&Vfoo)`). Crates register their globals in
+    /// a fixed order at init, so the indices are stable.
+    pub fn register_global(&mut self, value: LispObject) -> usize {
+        self.globals.push(value);
+        self.globals.len() - 1
+    }
+
+    /// The value of a registered global.
+    pub fn global(&self, idx: usize) -> LispObject {
+        self.globals[idx]
+    }
+
+    pub fn set_global(&mut self, idx: usize, value: LispObject) {
+        self.globals[idx] = value;
+    }
+
+    /// C: `set_buffer_internal_1` / `set_buffer_internal_2`, src/buffer.c —
+    /// make BUFFER current. (Swapping in buffer-local bindings of
+    /// `SYMBOL_LOCALIZED` variables arrives with the next slice.)
+    pub fn set_buffer_internal(&mut self, buffer: LispObject) {
+        debug_assert!(self.heap.is_buffer(buffer));
+        if self.current_buffer == buffer {
+            return;
+        }
+        self.current_buffer = buffer;
+    }
+
     /// Read a built-in variable's value cell directly (C: reading the
     /// forwarded C global). Panics if SYM is not a symbol.
     pub fn var(&self, sym: LispObject) -> LispObject {
@@ -335,6 +409,13 @@ impl Interp {
         self.roots.len()
     }
 
+    /// Drop every root pushed since DEPTH (C: the conservative stack scan
+    /// forgets a frame's temporaries when the frame returns).
+    pub fn pop_roots_to(&mut self, depth: usize) {
+        debug_assert!(depth <= self.roots.len());
+        self.roots.truncate(depth);
+    }
+
     /// C: `maybe_gc`, src/lisp.h, at an evaluator safepoint.
     pub fn maybe_gc(&mut self) {
         if (self.gc_stress || self.heap.consing_until_gc < 0) && self.gc_inhibited == 0 {
@@ -352,11 +433,20 @@ impl Interp {
         let mut extra: Vec<LispObject> =
             Vec::with_capacity(self.roots.len() + self.specpdl.len() * 2 + self.handlers.len() * 2);
         extra.extend_from_slice(&self.roots);
+        extra.push(self.current_buffer);
+        extra.extend_from_slice(&self.globals);
         for b in &self.specpdl {
             match b {
-                SpecBinding::Let { symbol, old_value } => {
+                SpecBinding::Let {
+                    symbol,
+                    old_value,
+                    kind,
+                } => {
                     extra.push(*symbol);
                     extra.push(*old_value);
+                    if let LetKind::Local(w) | LetKind::Default(w) = kind {
+                        extra.push(*w);
+                    }
                 }
                 SpecBinding::UnwindForms { forms, .. } => extra.push(*forms),
                 SpecBinding::UnwindFn { arg, .. } => extra.push(*arg),

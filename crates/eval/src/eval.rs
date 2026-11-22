@@ -4,7 +4,7 @@
 
 use lisp_core::*;
 
-use crate::interp::{EvalResult, HandlerKind, Interp, SpecBinding, SubrFn, Unwind};
+use crate::interp::{EvalResult, HandlerKind, Interp, LetKind, SpecBinding, SubrFn, Unwind};
 
 /// C: `enum Lisp_Closure` slot indices, src/lisp.h.
 pub const CLOSURE_ARGLIST: usize = 0;
@@ -609,20 +609,49 @@ impl Interp {
                     // The most common case: a non-constant symbol with a
                     // trivial value.
                     let old_value = self.heap.symbol(symbol).value;
-                    self.specpdl.push(SpecBinding::Let { symbol, old_value });
+                    self.specpdl.push(SpecBinding::Let {
+                        symbol,
+                        old_value,
+                        kind: LetKind::Plain,
+                    });
                     break;
                 }
                 Redirect::Localized | Redirect::Forwarded(_) => {
-                    // C: SPECPDL_LET_LOCAL/LET_DEFAULT for buffer-locals
-                    // (Phase 3); plain SPECPDL_LET for other forwarded
-                    // variables.
                     let old_value = self.find_symbol_value(symbol)?;
-                    self.specpdl.push(SpecBinding::Let { symbol, old_value });
+                    let where_ = self.current_buffer;
+                    let kind = match self.heap.symbol(symbol).redirect {
+                        // If SYMBOL is a per-buffer variable which doesn't
+                        // have a buffer-local value here, make the `let'
+                        // change the global value by changing the value of
+                        // SYMBOL in all buffers not having their own
+                        // value. This is consistent with what happens with
+                        // other buffer-local variables.
+                        Redirect::Forwarded(Fwd::BufferObj { .. }) => {
+                            if self.local_variable_p(symbol, where_)? {
+                                LetKind::Local(where_)
+                            } else {
+                                LetKind::Default(where_)
+                            }
+                        }
+                        // C: SYMBOL_LOCALIZED → LET_LOCAL / LET_DEFAULT by
+                        // blv_found (next slice); other forwarded
+                        // variables get a plain SPECPDL_LET.
+                        _ => LetKind::Plain,
+                    };
+                    self.specpdl.push(SpecBinding::Let {
+                        symbol,
+                        old_value,
+                        kind,
+                    });
                     break;
                 }
             }
         }
         // C: do_specbind.
+        let kind = match self.specpdl.last() {
+            Some(SpecBinding::Let { kind, .. }) => *kind,
+            _ => unreachable!(),
+        };
         match self.heap.symbol(symbol).redirect {
             Redirect::PlainVal => {
                 if self.heap.symbol(symbol).trapped_write == TrappedWrite::Untrapped {
@@ -632,8 +661,21 @@ impl Interp {
                     self.set_internal(symbol, value, Qnil, crate::data::Bind::Bind)
                 }
             }
+            Redirect::Forwarded(Fwd::BufferObj { .. }) if matches!(kind, LetKind::Default(_)) => {
+                self.set_default_internal(symbol, value, crate::data::Bind::Bind)
+            }
             _ => self.set_internal(symbol, value, Qnil, crate::data::Bind::Bind),
         }
+    }
+
+    /// C: `let_shadows_buffer_binding_p`, src/eval.c — is SYMBOL
+    /// let-bound (binding the default) in the current buffer?
+    pub fn let_shadows_buffer_binding_p(&self, symbol: LispObject) -> bool {
+        let buf = self.current_buffer;
+        self.specpdl.iter().rev().any(|b| {
+            matches!(b, SpecBinding::Let { symbol: s, kind: LetKind::Default(w), .. }
+                if *s == symbol && *w == buf)
+        })
     }
 
     /// C: `do_one_unbind` + `unbind_to`, src/eval.c — pop and undo
@@ -673,7 +715,11 @@ impl Interp {
                     func(self, arg);
                 }
                 SpecBinding::Backtrace { .. } => {}
-                SpecBinding::Let { symbol, old_value } => {
+                SpecBinding::Let {
+                    symbol,
+                    old_value,
+                    kind: LetKind::Plain,
+                } => {
                     // If the variable has a trivial value (no forwarding)
                     // and isn't trapped, just set it.
                     let sym = self.heap.symbol(symbol);
@@ -684,7 +730,28 @@ impl Interp {
                             self.set_internal(symbol, old_value, Qnil, crate::data::Bind::Unbind)?;
                         }
                     } else {
+                        // Come here only if make_local_foo was used for the
+                        // first time on this var within this let.
                         self.set_default_internal(symbol, old_value, crate::data::Bind::Unbind)?;
+                    }
+                }
+                SpecBinding::Let {
+                    symbol,
+                    old_value,
+                    kind: LetKind::Default(_),
+                } => {
+                    self.set_default_internal(symbol, old_value, crate::data::Bind::Unbind)?;
+                }
+                SpecBinding::Let {
+                    symbol,
+                    old_value,
+                    kind: LetKind::Local(where_),
+                } => {
+                    // If this was a local binding, reset the value in the
+                    // appropriate buffer, but only if that buffer's
+                    // binding still exists.
+                    if self.local_variable_p(symbol, where_)? {
+                        self.set_internal(symbol, old_value, where_, crate::data::Bind::Unbind)?;
                     }
                 }
             }
@@ -697,8 +764,12 @@ impl Interp {
     fn default_toplevel_binding(&self, symbol: LispObject) -> Option<usize> {
         let mut binding = None;
         for (i, b) in self.specpdl.iter().enumerate().rev() {
-            if let SpecBinding::Let { symbol: s, .. } = b
+            // C: SPECPDL_LET and SPECPDL_LET_DEFAULT only.
+            if let SpecBinding::Let {
+                symbol: s, kind, ..
+            } = b
                 && *s == symbol
+                && !matches!(kind, LetKind::Local(_))
             {
                 binding = Some(i);
             }
@@ -713,6 +784,7 @@ impl Interp {
             if let SpecBinding::Let {
                 symbol: s,
                 old_value,
+                ..
             } = b
                 && *s == Qinternal_interpreter_environment
                 && old_value.is_cons()
@@ -2046,6 +2118,33 @@ fn f_run_hooks(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(Qnil)
 }
 
+impl Interp {
+    /// C: `run_hook`, src/eval.c — `(run-hooks HOOK)`.
+    pub fn run_hook(&mut self, hook: LispObject) -> EvalResult {
+        self.run_hook_with_args(&[hook], funcall_nil)
+    }
+
+    /// C: `CALLN (Frun_hook_with_args, HOOK, ARGS...)`.
+    pub fn run_hook_with_args_list(&mut self, hook: LispObject, args: &[LispObject]) -> EvalResult {
+        let mut v = Vec::with_capacity(args.len() + 1);
+        v.push(hook);
+        v.extend_from_slice(args);
+        self.run_hook_with_args(&v, funcall_nil)
+    }
+
+    /// C: `CALLN (Frun_hook_with_args_until_failure, HOOK, ARGS...)`.
+    pub fn run_hook_with_args_until_failure_list(
+        &mut self,
+        hook: LispObject,
+        args: &[LispObject],
+    ) -> EvalResult {
+        let mut v = Vec::with_capacity(args.len() + 1);
+        v.push(hook);
+        v.extend_from_slice(args);
+        f_run_hook_with_args_until_failure(self, &v)
+    }
+}
+
 /// C: `Frun_hook_with_args`.
 fn f_run_hook_with_args(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     it.run_hook_with_args(a, funcall_nil)
@@ -2193,6 +2292,9 @@ pub fn syms_of_eval(it: &mut Interp) {
     it.defsubr("apply", 1, MANY, f_apply);
     it.defsubr("funcall", 1, MANY, f_funcall);
     it.defsubr("func-arity", 1, 1, f_func_arity);
+    // C: DEFVAR_LISP ("run-hooks", Vrun_hooks) — "the function to call to
+    // run hooks", `Vrun_hooks = Qrun_hooks`; nil while dying.
+    it.defvar_lisp(Qrun_hooks, Qrun_hooks);
     it.defsubr("run-hooks", 0, MANY, f_run_hooks);
     it.defsubr("run-hook-with-args", 1, MANY, f_run_hook_with_args);
     it.defsubr(

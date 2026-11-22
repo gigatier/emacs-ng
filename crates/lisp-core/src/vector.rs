@@ -6,7 +6,9 @@
 //! hash tables, buffers, ...).
 
 use crate::boolvector::BoolVector;
+use crate::buffer::Buffer;
 use crate::hashtable::HashTable;
+use crate::marker::Marker;
 use crate::obarray::Obarray;
 use crate::object::LispObject;
 
@@ -60,6 +62,10 @@ pub enum Vectorlike {
     HashTable(Box<HashTable>),
     /// C: `PVEC_BOOL_VECTOR` (`struct Lisp_Bool_Vector`, src/lisp.h).
     BoolVector(BoolVector),
+    /// C: `PVEC_BUFFER` (`struct buffer`, src/buffer.h).
+    Buffer(Box<Buffer>),
+    /// C: `PVEC_MARKER` (`struct Lisp_Marker`, src/lisp.h).
+    Marker(Marker),
 }
 
 impl Default for Vectorlike {
@@ -79,7 +85,9 @@ impl Vectorlike {
             | Vectorlike::Subr(_)
             | Vectorlike::Bignum(_)
             | Vectorlike::HashTable(_)
-            | Vectorlike::BoolVector(_) => None,
+            | Vectorlike::BoolVector(_)
+            | Vectorlike::Buffer(_)
+            | Vectorlike::Marker(_) => None,
         }
     }
 
@@ -90,7 +98,9 @@ impl Vectorlike {
             | Vectorlike::Subr(_)
             | Vectorlike::Bignum(_)
             | Vectorlike::HashTable(_)
-            | Vectorlike::BoolVector(_) => None,
+            | Vectorlike::BoolVector(_)
+            | Vectorlike::Buffer(_)
+            | Vectorlike::Marker(_) => None,
         }
     }
 }

@@ -212,7 +212,42 @@ impl Interp {
                                 });
                             }
                             (Vectorlike::BoolVector(va), Vectorlike::BoolVector(vb)) => {
-                                return Ok(BoolVector::cmp(va, vb));
+                                return Ok(BoolVector::compare(va, vb));
+                            }
+                            (Vectorlike::Marker(ma), Vectorlike::Marker(mb)) => {
+                                // C: markers without a buffer sort first;
+                                // then by buffer, then by position.
+                                let (ma, mb) = (*ma, *mb);
+                                if ma.buffer.is_nil() {
+                                    return Ok(if mb.buffer.is_nil() { 0 } else { -1 });
+                                }
+                                if mb.buffer.is_nil() {
+                                    return Ok(1);
+                                }
+                                let cmp = self.value_cmp(ma.buffer, mb.buffer, maxdepth - 1)?;
+                                if cmp != 0 {
+                                    return Ok(cmp);
+                                }
+                                return Ok(match ma.charpos.cmp(&mb.charpos) {
+                                    std::cmp::Ordering::Less => -1,
+                                    std::cmp::Ordering::Equal => 0,
+                                    std::cmp::Ordering::Greater => 1,
+                                });
+                            }
+                            (Vectorlike::Buffer(ba), Vectorlike::Buffer(bb)) => {
+                                // Killed buffers lack names and sort
+                                // before those alive.
+                                let na = ba.bvar(BufferSlot::Name);
+                                let nb = bb.bvar(BufferSlot::Name);
+                                if na.is_nil() {
+                                    return Ok(if nb.is_nil() { 0 } else { -1 });
+                                }
+                                if nb.is_nil() {
+                                    return Ok(1);
+                                }
+                                a = na;
+                                b = nb;
+                                continue;
                             }
                             (Vectorlike::Bignum(ba), Vectorlike::Bignum(bb)) => {
                                 return Ok(match ba.cmp(bb) {

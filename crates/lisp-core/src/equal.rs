@@ -129,6 +129,17 @@ impl Heap {
                     if let (Some(b1), Some(b2)) = (self.bignum(o1), self.bignum(o2)) {
                         return Ok(b1 == b2);
                     }
+                    // C: MARKERP (o1) — same buffer, and the same byte
+                    // position unless both point nowhere.
+                    if let Some(m1) = self.marker(o1) {
+                        return Ok(match self.marker(o2) {
+                            Some(m2) => {
+                                m1.buffer == m2.buffer
+                                    && (m1.buffer.is_nil() || m1.bytepos == m2.bytepos)
+                            }
+                            None => false,
+                        });
+                    }
                     // Boolvectors are compared much like strings.
                     if let (Some(v1), Some(v2)) = (self.bool_vector(o1), self.bool_vector(o2)) {
                         return Ok(v1.size == v2.size && v1.data == v2.data);

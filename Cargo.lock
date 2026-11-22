@@ -9,6 +9,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "buffer"
+version = "0.0.1"
+dependencies = [
+ "eval",
+ "lisp-core",
+ "num-traits",
+]
+
+[[package]]
 name = "eval"
 version = "0.0.1"
 dependencies = [
@@ -17,7 +26,6 @@ dependencies = [
  "num-integer",
  "num-traits",
  "reader",
- "test-oracle",
 ]
 
 [[package]]
@@ -63,6 +71,17 @@ name = "reader"
 version = "0.0.1"
 dependencies = [
  "lisp-core",
+ "test-oracle",
+]
+
+[[package]]
+name = "remacs"
+version = "0.0.1"
+dependencies = [
+ "buffer",
+ "eval",
+ "lisp-core",
+ "reader",
  "test-oracle",
 ]
 

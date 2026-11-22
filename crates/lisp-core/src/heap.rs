@@ -93,6 +93,11 @@ pub struct Heap {
     initial_obarray: LispObject,
     /// Explicit GC roots (replaces C's conservative stack scan).
     roots: Vec<LispObject>,
+    /// C: `Vbuffer_alist`, src/buffer.c (staticpro'd root).
+    pub(crate) buffer_alist: LispObject,
+    /// C: `buffer_defaults`, src/buffer.c — a static `struct buffer` in
+    /// C; a rooted buffer object here. Nil until `init_buffer_once`.
+    pub(crate) buffer_defaults: LispObject,
     /// C: `consing_until_gc`, src/alloc.c. Goes negative once enough bytes
     /// have been allocated that a safepoint should collect. Byte counts
     /// are close to but not exactly C's (allocator mechanics differ).
@@ -127,6 +132,8 @@ impl Heap {
             vectors: Arena::new(),
             floats: Arena::new(),
             initial_obarray: LispObject::NIL,
+            buffer_alist: LispObject::NIL,
+            buffer_defaults: LispObject::NIL,
             roots: Vec::new(),
             consing_until_gc: GC_DEFAULT_THRESHOLD,
             gc_cons_threshold: GC_DEFAULT_THRESHOLD,
@@ -1024,12 +1031,15 @@ impl Heap {
             worklist.push(LispObject::from_symbol_index(SymbolIdx(i as u32)));
         }
         worklist.push(self.initial_obarray);
+        worklist.push(self.buffer_alist);
+        worklist.push(self.buffer_defaults);
         worklist.extend_from_slice(&self.roots);
         worklist.extend_from_slice(extra);
         debug_assert!(self.weak_tables.is_empty());
         self.mark(worklist);
         self.mark_and_sweep_weak_table_contents();
         debug_assert!(self.weak_tables.is_empty());
+        self.unchain_dead_markers();
 
         // --- Sweep.
         let stats = GcStats {
@@ -1130,6 +1140,26 @@ impl Heap {
                     let vidx = obj.vector_idx().0;
                     if !self.vectors.is_marked(vidx) {
                         self.vectors.set_mark(vidx);
+                        match self.vectors.get(vidx) {
+                            Vectorlike::Buffer(b) => {
+                                // C: mark_buffer — the BVAR slots and the
+                                // base buffer; never the marker chain
+                                // (markers are weak, see
+                                // unchain_dead_markers).
+                                worklist.extend_from_slice(&b.slots);
+                                worklist.push(b.base_buffer);
+                                continue;
+                            }
+                            Vectorlike::Marker(m) => {
+                                // C does not mark through a marker at
+                                // all (a live buffer is kept by
+                                // Vbuffer_alist); marking the buffer is
+                                // harmless and keeps the handle valid.
+                                worklist.push(m.buffer);
+                                continue;
+                            }
+                            _ => {}
+                        }
                         if let Vectorlike::HashTable(h) = self.vectors.get(vidx) {
                             // C: PVEC_HASH_TABLE in process_mark_stack.
                             worklist.push(h.test.name);
@@ -1158,7 +1188,9 @@ impl Heap {
                             Vectorlike::Subr(_)
                             | Vectorlike::Bignum(_)
                             | Vectorlike::BoolVector(_) => 0,
-                            Vectorlike::HashTable(_) => unreachable!("handled above"),
+                            Vectorlike::HashTable(_)
+                            | Vectorlike::Buffer(_)
+                            | Vectorlike::Marker(_) => unreachable!("handled above"),
                         };
                         for k in 0..len {
                             let child = match self.vectors.get(vidx) {
@@ -1171,7 +1203,9 @@ impl Heap {
                                 Vectorlike::Subr(_)
                                 | Vectorlike::Bignum(_)
                                 | Vectorlike::HashTable(_)
-                                | Vectorlike::BoolVector(_) => {
+                                | Vectorlike::BoolVector(_)
+                                | Vectorlike::Buffer(_)
+                                | Vectorlike::Marker(_) => {
                                     unreachable!("no slots")
                                 }
                             };
@@ -1179,6 +1213,40 @@ impl Heap {
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /// C: `unchain_dead_markers`, src/alloc.c — drop the markers that did
+    /// not survive this collection from every live buffer's chain, before
+    /// the sweep frees them.
+    fn unchain_dead_markers(&mut self) {
+        let n = self.vectors.len();
+        for vidx in 0..n {
+            if !self.vectors.is_live(vidx) || !self.vectors.is_marked(vidx) {
+                continue;
+            }
+            let dead: Vec<usize> = match self.vectors.get(vidx) {
+                Vectorlike::Buffer(b) => b
+                    .text
+                    .markers
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| !self.vectors.is_marked(m.vector_idx().0))
+                    .map(|(i, _)| i)
+                    .collect(),
+                _ => continue,
+            };
+            if dead.is_empty() {
+                continue;
+            }
+            if let Vectorlike::Buffer(b) = self.vectors.get_mut(vidx) {
+                let mut i = 0;
+                b.text.markers.retain(|_| {
+                    let keep = !dead.contains(&i);
+                    i += 1;
+                    keep
+                });
             }
         }
     }

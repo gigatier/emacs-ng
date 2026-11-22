@@ -410,6 +410,7 @@ pub fn syms_of_errors(it: &mut Interp) {
     put_error(it, Qbeginning_of_buffer, error_tail, "Beginning of buffer");
     put_error(it, Qend_of_buffer, error_tail, "End of buffer");
     put_error(it, Qbuffer_read_only, error_tail, "Buffer is read-only");
+    put_error(it, Qmark_inactive, error_tail, "The mark is not active now");
     let bro_tail = it.heap.cons(Qbuffer_read_only, error_tail);
     put_error(it, Qtext_read_only, bro_tail, "Text is read-only");
     put_error(

@@ -1,0 +1,15 @@
+[package]
+name = "buffer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Phase 3: buffers and text — buffer.c, insdel.c, marker.c, undo.c and the buffer-position primitives of editfns.c and search.c."
+
+[lints]
+workspace = true
+
+[dependencies]
+eval = { path = "../eval" }
+lisp-core = { path = "../lisp-core" }
+num-traits = "0.2"

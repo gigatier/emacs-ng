@@ -44,6 +44,13 @@ pub enum Fwd {
     Bool,
     /// C: `DEFVAR_LISP`.
     Lisp,
+    /// C: `DEFVAR_PER_BUFFER` (`struct Lisp_Buffer_Objfwd`) — the value
+    /// lives in a slot of the current buffer; `predicate` is the type
+    /// predicate checked on assignment (nil for none).
+    BufferObj {
+        slot: crate::buffer::BufferSlot,
+        predicate: LispObject,
+    },
 }
 
 /// C: `enum symbol_redirect`, src/lisp.h — how to find a symbol's value.
@@ -398,6 +405,62 @@ builtin_symbols! {
     (binary_as_unsigned, Qbinary_as_unsigned, "binary-as-unsigned"),
     (inhibit_message, Qinhibit_message, "inhibit-message"),
     (propertize, Qpropertize, "propertize"),
+    // Phase 3: buffers, markers, insdel.c, undo.c (C: DEFSYMs of
+    // syms_of_buffer / syms_of_insdel / syms_of_undo / syms_of_editfns).
+    (buffer_live_p, Qbuffer_live_p, "buffer-live-p"),
+    (fundamental_mode, Qfundamental_mode, "fundamental-mode"),
+    (permanent_local, Qpermanent_local, "permanent-local"),
+    (permanent_local_hook, Qpermanent_local_hook, "permanent-local-hook"),
+    (kill_buffer_hook, Qkill_buffer_hook, "kill-buffer-hook"),
+    (kill_buffer_query_functions, Qkill_buffer_query_functions, "kill-buffer-query-functions"),
+    (buffer_list_update_hook, Qbuffer_list_update_hook, "buffer-list-update-hook"),
+    (change_major_mode_hook, Qchange_major_mode_hook, "change-major-mode-hook"),
+    (before_change_functions, Qbefore_change_functions, "before-change-functions"),
+    (after_change_functions, Qafter_change_functions, "after-change-functions"),
+    (first_change_hook, Qfirst_change_hook, "first-change-hook"),
+    (inhibit_modification_hooks, Qinhibit_modification_hooks, "inhibit-modification-hooks"),
+    (inhibit_read_only, Qinhibit_read_only, "inhibit-read-only"),
+    (transient_mark_mode, Qtransient_mark_mode, "transient-mark-mode"),
+    (mark_even_if_inactive, Qmark_even_if_inactive, "mark-even-if-inactive"),
+    (buffer_undo_list, Qbuffer_undo_list, "buffer-undo-list"),
+    (undo_auto__undoable_change, Qundo_auto__undoable_change, "undo-auto--undoable-change"),
+    (undo_auto__last_boundary_cause, Qundo_auto__last_boundary_cause, "undo-auto--last-boundary-cause"),
+    (explicit, Qexplicit, "explicit"),
+    (apply, Qapply, "apply"),
+    (deactivate_mark, Qdeactivate_mark, "deactivate-mark"),
+    (get_scratch_buffer_create, Qget_scratch_buffer_create, "get-scratch-buffer-create"),
+    (combine_after_change_calls, Qcombine_after_change_calls, "combine-after-change-calls"),
+    (undo_inhibit_record_point, Qundo_inhibit_record_point, "undo-inhibit-record-point"),
+    (undo_limit, Qundo_limit, "undo-limit"),
+    (undo_strong_limit, Qundo_strong_limit, "undo-strong-limit"),
+    (undo_outer_limit, Qundo_outer_limit, "undo-outer-limit"),
+    (undo_outer_limit_function, Qundo_outer_limit_function, "undo-outer-limit-function"),
+    (overwrite_mode, Qoverwrite_mode, "overwrite-mode"),
+    (fraction, Qfraction, "fraction"),
+    (vertical_scroll_bar, Qvertical_scroll_bar, "vertical-scroll-bar"),
+    (horizontal_scroll_bar, Qhorizontal_scroll_bar, "horizontal-scroll-bar"),
+    (autosaved, Qautosaved, "autosaved"),
+    (set_buffer_multibyte, Qset_buffer_multibyte, "set-buffer-multibyte"),
+    (kill_buffer_delete_auto_save_files, Qkill_buffer_delete_auto_save_files, "kill-buffer-delete-auto-save-files"),
+    (delete_auto_save_files, Qdelete_auto_save_files, "delete-auto-save-files"),
+    (clone_indirect_buffer_hook, Qclone_indirect_buffer_hook, "clone-indirect-buffer-hook"),
+    (long_line_threshold, Qlong_line_threshold, "long-line-threshold"),
+    (long_line_optimizations_region_size, Qlong_line_optimizations_region_size, "long-line-optimizations-region-size"),
+    (long_line_optimizations_bol_search_limit, Qlong_line_optimizations_bol_search_limit, "long-line-optimizations-bol-search-limit"),
+    (large_hscroll_threshold, Qlarge_hscroll_threshold, "large-hscroll-threshold"),
+    (inhibit_field_text_motion, Qinhibit_field_text_motion, "inhibit-field-text-motion"),
+    (buffer_access_fontify_functions, Qbuffer_access_fontify_functions, "buffer-access-fontify-functions"),
+    (buffer_access_fontified_property, Qbuffer_access_fontified_property, "buffer-access-fontified-property"),
+    (field, Qfield, "field"),
+    (uniquify__rename_buffer_advice, Quniquify__rename_buffer_advice, "uniquify--rename-buffer-advice"),
+    (rename_auto_save_file, Qrename_auto_save_file, "rename-auto-save-file"),
+    (kill_buffer__possibly_save, Qkill_buffer__possibly_save, "kill-buffer--possibly-save"),
+    (mode_class, Qmode_class, "mode-class"),
+    (protected_field, Qprotected_field, "protected-field"),
+    (standard_input, Qstandard_input, "standard-input"),
+    (read_char, Qread_char, "read-char"),
+    (choice, Qchoice, "choice"),
+    (range, Qrange, "range"),
 }
 
 /// Number of builtin symbols; the first `N_BUILTIN_SYMBOLS` arena slots

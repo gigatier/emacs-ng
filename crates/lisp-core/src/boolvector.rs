@@ -133,7 +133,7 @@ impl BoolVector {
     pub fn not_bits(a: &BoolVector) -> Vec<u8> {
         let mut out: Vec<u8> = a.data.iter().map(|&x| !x).collect();
         let nbits = a.size;
-        if nbits % BOOL_VECTOR_BITS_PER_CHAR != 0 {
+        if !nbits.is_multiple_of(BOOL_VECTOR_BITS_PER_CHAR) {
             let last = out.len() - 1;
             out[last] &= ((1u32 << (nbits % BOOL_VECTOR_BITS_PER_CHAR)) - 1) as u8;
         }
@@ -143,7 +143,7 @@ impl BoolVector {
     /// C: `bool_vector_cmp`, src/fns.c — -1/0/1 for `value<`: the first
     /// differing bit decides (set in A → A is greater); a prefix sorts
     /// first.
-    pub fn cmp(a: &BoolVector, b: &BoolVector) -> i32 {
+    pub fn compare(a: &BoolVector, b: &BoolVector) -> i32 {
         let n = a.size.min(b.size);
         for i in 0..n {
             let (x, y) = (a.bitref(i), b.bitref(i));
@@ -218,12 +218,12 @@ mod tests {
     fn compare() {
         let mut a = BoolVector::new(3);
         let mut b = BoolVector::new(3);
-        assert_eq!(BoolVector::cmp(&a, &b), 0);
+        assert_eq!(BoolVector::compare(&a, &b), 0);
         a.set(1, true);
-        assert_eq!(BoolVector::cmp(&a, &b), 1);
+        assert_eq!(BoolVector::compare(&a, &b), 1);
         b.set(0, true);
-        assert_eq!(BoolVector::cmp(&a, &b), -1);
+        assert_eq!(BoolVector::compare(&a, &b), -1);
         let c = BoolVector::new(2);
-        assert_eq!(BoolVector::cmp(&c, &BoolVector::new(3)), -1);
+        assert_eq!(BoolVector::compare(&c, &BoolVector::new(3)), -1);
     }
 }

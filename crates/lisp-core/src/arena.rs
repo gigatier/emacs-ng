@@ -120,6 +120,12 @@ impl<T: Default> Arena<T> {
         self.live.get(idx as usize)
     }
 
+    /// The number of slots ever allocated (live or free); valid indices
+    /// are `0..len()`.
+    pub(crate) fn len(&self) -> u32 {
+        self.slots.len() as u32
+    }
+
     pub(crate) fn live_count(&self) -> usize {
         self.live_count
     }

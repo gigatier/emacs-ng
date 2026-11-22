@@ -123,11 +123,27 @@ impl Heap {
                     }
                     hash
                 }
+                Vectorlike::Marker(m) => {
+                    // C: sxhash_combine ((intptr_t) buffer, bytepos) — a
+                    // null buffer contributes 0.
+                    let bytepos = if m.buffer.is_nil() {
+                        0
+                    } else {
+                        m.bytepos as u64
+                    };
+                    let buf = if m.buffer.is_nil() {
+                        0
+                    } else {
+                        m.buffer.xhash()
+                    };
+                    sxhash_combine(buf, bytepos)
+                }
                 // Others are 'equal' if they are 'eq', so take their
                 // address as hash.
-                Vectorlike::Obarray(_) | Vectorlike::Subr(_) | Vectorlike::HashTable(_) => {
-                    obj.xhash()
-                }
+                Vectorlike::Obarray(_)
+                | Vectorlike::Subr(_)
+                | Vectorlike::HashTable(_)
+                | Vectorlike::Buffer(_) => obj.xhash(),
             },
             LispType::Cons => self.sxhash_list(obj, depth),
             // C: sxhash_float — sxhash_combine over the double's words;

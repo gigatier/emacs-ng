@@ -7,7 +7,7 @@
 
 use lisp_core::*;
 
-use crate::interp::{EvalResult, Interp, SpecBinding, Unwind};
+use crate::interp::{EvalResult, Interp, LetKind, SpecBinding, Unwind};
 
 impl Interp {
     /// C: `backtrace_top` — the innermost frame, if any.
@@ -125,11 +125,39 @@ impl Interp {
             (len - d..len).collect()
         };
         for idx in indices {
-            if let SpecBinding::Let { symbol, old_value } = self.specpdl[idx] {
+            if let SpecBinding::Let {
+                symbol,
+                old_value,
+                kind,
+            } = self.specpdl[idx]
+            {
+                if let LetKind::Local(where_) = kind {
+                    // C: SPECPDL_LET_LOCAL — swap the binding in WHERE,
+                    // but only if that buffer's binding still exists.
+                    if self.local_variable_p(symbol, where_)? {
+                        let current = self.buffer_local_value_raw(symbol, where_)?;
+                        if let SpecBinding::Let {
+                            old_value: slot, ..
+                        } = &mut self.specpdl[idx]
+                        {
+                            *slot = current;
+                        }
+                        self.set_internal(
+                            symbol,
+                            old_value,
+                            where_,
+                            crate::data::Bind::ThreadSwitch,
+                        )?;
+                    }
+                    continue;
+                }
                 // If variable has a trivial value (no forwarding), we can
                 // just set it. No need to check for constant symbols here,
                 // since that was already done by specbind.
-                if symbol.is_symbol() && self.heap.symbol(symbol).redirect == Redirect::PlainVal {
+                if symbol.is_symbol()
+                    && self.heap.symbol(symbol).redirect == Redirect::PlainVal
+                    && kind == LetKind::Plain
+                {
                     let current = self.heap.symbol(symbol).value;
                     if let SpecBinding::Let {
                         old_value: slot, ..
@@ -241,7 +269,10 @@ fn f_backtrace_locals(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     let mut result = Qnil;
     let mut idx = prev;
     while idx > f {
-        if let SpecBinding::Let { symbol, old_value } = it.specpdl[idx] {
+        if let SpecBinding::Let {
+            symbol, old_value, ..
+        } = it.specpdl[idx]
+        {
             if symbol == Qinternal_interpreter_environment {
                 let mut env = old_value;
                 while env.is_cons() {

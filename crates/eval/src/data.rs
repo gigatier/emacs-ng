@@ -136,7 +136,12 @@ impl Interp {
             let s = self.heap.symbol(sym);
             match s.redirect {
                 Redirect::VarAlias(alias) => sym = alias,
-                // Forwarded variables keep their value in the cell too
+                // C: do_symval_forwarding for Lisp_Fwd_Buffer_Obj — the
+                // slot of the current buffer.
+                Redirect::Forwarded(Fwd::BufferObj { slot, .. }) => {
+                    return Ok(self.per_buffer_value(self.current_buffer, slot));
+                }
+                // Other forwarded variables keep their value in the cell
                 // (do_symval_forwarding reads the C global, which we
                 // store there directly).
                 Redirect::PlainVal | Redirect::Forwarded(_) | Redirect::Localized => {
@@ -178,14 +183,215 @@ impl Interp {
         Ok(newval)
     }
 
+    /// C: `per_buffer_value` — SLOT of BUF, or of `buffer_defaults` when
+    /// BUF is nil (no current buffer yet).
+    pub fn per_buffer_value(&self, buf: LispObject, slot: BufferSlot) -> LispObject {
+        let b = if buf.is_nil() {
+            self.heap.buffer_defaults()
+        } else {
+            buf
+        };
+        match self.heap.buffer(b) {
+            Some(b) => b.bvar(slot),
+            None => Qnil,
+        }
+    }
+
+    /// C: `set_per_buffer_value`.
+    pub fn set_per_buffer_value(&mut self, buf: LispObject, slot: BufferSlot, value: LispObject) {
+        let b = if buf.is_nil() {
+            self.heap.buffer_defaults()
+        } else {
+            buf
+        };
+        if let Some(b) = self.heap.buffer_mut(b) {
+            b.set_bvar(slot, value);
+        }
+    }
+
+    /// C: `PER_BUFFER_VALUE_P (buf, idx)` for SLOT (false when the slot has
+    /// no `local_flags` index).
+    pub fn per_buffer_value_p(&self, buf: LispObject, slot: BufferSlot) -> bool {
+        let idx = slot.local_flag();
+        idx > 0
+            && self
+                .heap
+                .buffer(buf)
+                .is_some_and(|b| b.local_flags[idx as usize] != 0)
+    }
+
+    /// C: `SET_PER_BUFFER_VALUE_P`.
+    pub fn set_per_buffer_value_p(&mut self, buf: LispObject, slot: BufferSlot, val: bool) {
+        let idx = slot.local_flag();
+        if idx > 0
+            && let Some(b) = self.heap.buffer_mut(buf)
+        {
+            b.local_flags[idx as usize] = u8::from(val);
+        }
+    }
+
+    /// C: `Flocal_variable_p` for VARIABLE in BUFFER (a live or killed
+    /// buffer object, nil for the current one).
+    pub fn local_variable_p(
+        &mut self,
+        variable: LispObject,
+        buffer: LispObject,
+    ) -> Result<bool, Unwind> {
+        let buf = self.decode_buffer(buffer)?;
+        self.check_symbol(variable)?;
+        let mut sym = variable;
+        loop {
+            match self.heap.symbol(sym).redirect {
+                Redirect::VarAlias(alias) => sym = alias,
+                Redirect::PlainVal => return Ok(false),
+                // C: SYMBOL_LOCALIZED — blv->where / local_var_alist
+                // (next slice: no localized variables exist yet).
+                Redirect::Localized => return Ok(false),
+                Redirect::Forwarded(Fwd::BufferObj { slot, .. }) => {
+                    return Ok(slot.local_flag() == -1 || self.per_buffer_value_p(buf, slot));
+                }
+                Redirect::Forwarded(_) => return Ok(false),
+            }
+        }
+    }
+
+    /// C: `decode_buffer` — nil means the current buffer; anything else
+    /// must be a buffer (live or not).
+    pub fn decode_buffer(&mut self, b: LispObject) -> Result<LispObject, Unwind> {
+        if b.is_nil() {
+            Ok(self.current_buffer)
+        } else if self.heap.is_buffer(b) {
+            Ok(b)
+        } else {
+            Err(self.wrong_type_argument(Qbufferp, b))
+        }
+    }
+
+    /// C: `CHECK_BUFFER`.
+    pub fn check_buffer(&mut self, x: LispObject) -> Result<(), Unwind> {
+        if self.heap.is_buffer(x) {
+            Ok(())
+        } else {
+            Err(self.wrong_type_argument(Qbufferp, x))
+        }
+    }
+
+    /// C: `buffer_local_value`, src/buffer.c — `Qunbound` when void.
+    pub fn buffer_local_value_raw(
+        &mut self,
+        variable: LispObject,
+        buffer: LispObject,
+    ) -> EvalResult {
+        self.check_symbol(variable)?;
+        self.check_buffer(buffer)?;
+        let mut sym = variable;
+        loop {
+            match self.heap.symbol(sym).redirect {
+                Redirect::VarAlias(alias) => sym = alias,
+                Redirect::PlainVal => return Ok(self.heap.symbol(sym).value),
+                // C: look in local_var_alist (next slice) — fall back to
+                // the default value.
+                Redirect::Localized => return self.default_value_raw(sym),
+                Redirect::Forwarded(Fwd::BufferObj { slot, .. }) => {
+                    return Ok(self.per_buffer_value(buffer, slot));
+                }
+                Redirect::Forwarded(_) => return self.default_value_raw(sym),
+            }
+        }
+    }
+
+    /// C: the predicate check of `store_symval_forwarding` for
+    /// `Lisp_Fwd_Buffer_Obj` — `choice` and `range` properties, else a
+    /// function predicate.
+    fn check_per_buffer_predicate(
+        &mut self,
+        predicate: LispObject,
+        newval: LispObject,
+    ) -> Result<(), Unwind> {
+        if newval.is_nil() || predicate.is_nil() {
+            return Ok(());
+        }
+        let choiceprop = self.fget(predicate, Qchoice)?;
+        if !choiceprop.is_nil() {
+            if self.memq_no_quit(newval, choiceprop).is_nil() {
+                return Err(self.wrong_choice(choiceprop, newval));
+            }
+            return Ok(());
+        }
+        let rangeprop = self.fget(predicate, Qrange)?;
+        if rangeprop.is_cons() {
+            let (min, max) = (self.heap.car(rangeprop), self.heap.cdr(rangeprop));
+            let in_range = self.numberp(newval)
+                && self.arithcompare(min, newval, ArithComparison::LessOrEqual)? == Qt
+                && self.arithcompare(newval, max, ArithComparison::LessOrEqual)? == Qt;
+            if !in_range {
+                return Err(self.wrong_range(min, max, newval));
+            }
+        } else if self.functionp(predicate) && self.call1(predicate, newval)?.is_nil() {
+            return Err(self.wrong_type_argument(predicate, newval));
+        }
+        Ok(())
+    }
+
+    /// C: `wrong_choice`, src/data.c — "One of A, B or C should be
+    /// specified".
+    fn wrong_choice(&mut self, choice: LispObject, wrong: LispObject) -> Unwind {
+        let mut msg = String::from("One of ");
+        let mut obj = choice;
+        while obj.is_cons() {
+            let sym = self.heap.car(obj);
+            msg.push_str(self.heap.symbol_name(sym));
+            let rest = self.heap.cdr(obj);
+            msg.push_str(if rest.is_nil() {
+                " should be specified"
+            } else if self.heap.cdr(rest).is_nil() {
+                " or "
+            } else {
+                ", "
+            });
+            obj = rest;
+        }
+        let m = self.heap.make_string(&msg);
+        self.xsignal2(Qerror, m, wrong)
+    }
+
+    /// C: `wrong_range`, src/data.c.
+    fn wrong_range(&mut self, min: LispObject, max: LispObject, wrong: LispObject) -> Unwind {
+        let text = |it: &mut Interp, n: LispObject| -> String {
+            match it.number_to_string(n) {
+                Ok(s) => String::from_utf8_lossy(it.heap.string(s).bytes()).into_owned(),
+                Err(_) => String::new(),
+            }
+        };
+        let mins = text(self, min);
+        let maxs = text(self, max);
+        let msg = format!("Value should be from {mins} to {maxs}");
+        let m = self.heap.make_string(&msg);
+        self.xsignal2(Qerror, m, wrong)
+    }
+
     /// C: `store_symval_forwarding` for the forwarding kinds we model.
+    /// BUF is the buffer a per-buffer variable is stored into (nil: the
+    /// current buffer).
     fn store_symval_forwarding(
         &mut self,
         sym: LispObject,
         fwd: Fwd,
         newval: LispObject,
+        buf: LispObject,
     ) -> Result<(), Unwind> {
+        if let Fwd::BufferObj { slot, predicate } = fwd {
+            self.check_per_buffer_predicate(predicate, newval)?;
+            let buf = if buf.is_nil() {
+                self.current_buffer
+            } else {
+                buf
+            };
+            self.set_per_buffer_value(buf, slot, newval);
+            return Ok(());
+        }
         let stored = match fwd {
+            Fwd::BufferObj { .. } => unreachable!("handled above"),
             Fwd::Int => {
                 self.check_integer(newval)?;
                 if !newval.is_fixnum() {
@@ -255,6 +461,20 @@ impl Interp {
                     unreachable!("buffer-local variables arrive with Phase 3")
                 }
                 Redirect::Forwarded(fwd) => {
+                    let buf = if self.heap.is_buffer(where_) {
+                        where_
+                    } else {
+                        self.current_buffer
+                    };
+                    if let Fwd::BufferObj { slot, .. } = fwd {
+                        let idx = slot.local_flag();
+                        if idx > 0 && bindflag == Bind::Set && !self.per_buffer_value_p(buf, slot) {
+                            if self.let_shadows_buffer_binding_p(sym) {
+                                return self.set_default_internal(symbol, newval, bindflag);
+                            }
+                            self.set_per_buffer_value_p(buf, slot, true);
+                        }
+                    }
                     if voide {
                         // If storing void (making the symbol void),
                         // forward only through buffer-local indicator,
@@ -264,7 +484,7 @@ impl Interp {
                         s.value = newval;
                         return Ok(());
                     }
-                    return self.store_symval_forwarding(sym, fwd, newval);
+                    return self.store_symval_forwarding(sym, fwd, newval, buf);
                 }
             }
         }
@@ -272,8 +492,22 @@ impl Interp {
 
     /// C: `default_value` — Qunbound if void.
     pub fn default_value_raw(&mut self, symbol: LispObject) -> EvalResult {
-        // Without buffer-locals the default value is the value.
-        self.find_symbol_value(symbol)
+        self.check_symbol(symbol)?;
+        let mut sym = symbol;
+        loop {
+            match self.heap.symbol(sym).redirect {
+                Redirect::VarAlias(alias) => sym = alias,
+                // For a built-in buffer-local variable, get the default
+                // value rather than letting do_symval_forwarding get the
+                // current value.
+                Redirect::Forwarded(Fwd::BufferObj { slot, .. }) if slot.local_flag() != 0 => {
+                    let defaults = self.heap.buffer_defaults();
+                    return Ok(self.per_buffer_value(defaults, slot));
+                }
+                // C: SYMBOL_LOCALIZED → blv->defcell (next slice).
+                _ => return self.find_symbol_value(sym),
+            }
+        }
     }
 
     /// C: `Fdefault_value`.
@@ -322,6 +556,28 @@ impl Interp {
         loop {
             match self.heap.symbol(sym).redirect {
                 Redirect::VarAlias(alias) => sym = alias,
+                // Handle variables like case-fold-search that have special
+                // slots in the buffer. Make them work apparently like
+                // Lisp_Buffer_Local_Value variables.
+                Redirect::Forwarded(Fwd::BufferObj { slot, .. }) => {
+                    let defaults = self.heap.buffer_defaults();
+                    self.set_per_buffer_value(defaults, slot, value);
+                    // If this variable is not always local in all buffers,
+                    // set it in the buffers that don't nominally have a
+                    // local value.
+                    if slot.local_flag() > 0 {
+                        let mut tail = self.heap.buffer_alist();
+                        while tail.is_cons() {
+                            let buf = self.heap.cdr(self.heap.car(tail));
+                            if self.heap.is_live_buffer(buf) && !self.per_buffer_value_p(buf, slot)
+                            {
+                                self.set_per_buffer_value(buf, slot, value);
+                            }
+                            tail = self.heap.cdr(tail);
+                        }
+                    }
+                    return Ok(());
+                }
                 Redirect::PlainVal | Redirect::Forwarded(_) => {
                     return self.set_internal(symbol, value, Qnil, bindflag);
                 }
@@ -681,8 +937,49 @@ impl Interp {
     pub fn check_number_coerce_marker(&mut self, x: LispObject) -> EvalResult {
         if self.numberp(x) {
             Ok(x)
+        } else if self.heap.is_marker(x) {
+            let p = self.marker_position(x)?;
+            Ok(LispObject::from_fixnum(p as i64))
         } else {
             Err(self.wrong_type_argument(Qnumber_or_marker_p, x))
+        }
+    }
+
+    /// C: `marker_position`, src/marker.c — errors when the marker points
+    /// nowhere.
+    pub fn marker_position(&mut self, marker: LispObject) -> Result<usize, Unwind> {
+        let m = *self.heap.marker(marker).expect("marker");
+        if m.buffer.is_nil() {
+            return Err(self.error("Marker does not point anywhere"));
+        }
+        Ok(m.charpos)
+    }
+
+    /// C: `marker_byte_position`.
+    pub fn marker_byte_position(&mut self, marker: LispObject) -> Result<usize, Unwind> {
+        let m = *self.heap.marker(marker).expect("marker");
+        if m.buffer.is_nil() {
+            return Err(self.error("Marker does not point anywhere"));
+        }
+        Ok(m.bytepos)
+    }
+
+    /// C: `fix_position`, src/buffer.c — a fixnum or marker position as
+    /// an integer; bignums clip to the fixnum range.
+    pub fn fix_position(&mut self, pos: LispObject) -> Result<i64, Unwind> {
+        if let Some(n) = pos.as_fixnum() {
+            return Ok(n);
+        }
+        if self.heap.is_marker(pos) {
+            return Ok(self.marker_position(pos)? as i64);
+        }
+        match self.heap.bignum(pos) {
+            Some(b) => Ok(if b.is_negative() {
+                MOST_NEGATIVE_FIXNUM
+            } else {
+                MOST_POSITIVE_FIXNUM
+            }),
+            None => Err(self.wrong_type_argument(Qinteger_or_marker_p, pos)),
         }
     }
 
@@ -690,6 +987,9 @@ impl Interp {
     pub fn check_integer_coerce_marker(&mut self, x: LispObject) -> EvalResult {
         if self.integerp(x) {
             Ok(x)
+        } else if self.heap.is_marker(x) {
+            let p = self.marker_position(x)?;
+            Ok(LispObject::from_fixnum(p as i64))
         } else {
             Err(self.wrong_type_argument(Qinteger_or_marker_p, x))
         }
@@ -1160,6 +1460,8 @@ impl Interp {
                 Vectorlike::Bignum(_) => Qbignum,
                 Vectorlike::HashTable(_) => Qhash_table,
                 Vectorlike::BoolVector(_) => Qbool_vector,
+                Vectorlike::Buffer(_) => Qbuffer,
+                Vectorlike::Marker(_) => Qmarker,
                 Vectorlike::Subr(s) => {
                     if s.max_args == UNEVALLED {
                         Qspecial_form
@@ -1306,11 +1608,73 @@ fn f_sequencep(it: &mut Interp, a: &[LispObject]) -> EvalResult {
         a[0].is_cons() || a[0].is_nil() || it.arrayp(a[0]),
     ))
 }
-fn f_bufferp(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
+fn f_bufferp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    Ok(bool_to_lisp(it.heap.is_buffer(a[0])))
 }
-fn f_markerp(_it: &mut Interp, _a: &[LispObject]) -> EvalResult {
-    Ok(Qnil)
+fn f_markerp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    Ok(bool_to_lisp(it.heap.is_marker(a[0])))
+}
+/// C: `Flocal_variable_p`.
+fn f_local_variable_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    Ok(bool_to_lisp(it.local_variable_p(a[0], a[1])?))
+}
+/// C: `Flocal_variable_if_set_p`.
+fn f_local_variable_if_set_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let (variable, buffer) = (a[0], a[1]);
+    it.check_symbol(variable)?;
+    let mut sym = variable;
+    loop {
+        match it.heap.symbol(sym).redirect {
+            Redirect::VarAlias(alias) => sym = alias,
+            Redirect::PlainVal => return Ok(Qnil),
+            // C: blv->local_if_set, else Flocal_variable_p (next slice).
+            Redirect::Localized => return f_local_variable_p(it, &[sym, buffer]),
+            // All BUFFER_OBJFWD slots become local if they are set.
+            Redirect::Forwarded(Fwd::BufferObj { .. }) => return Ok(Qt),
+            Redirect::Forwarded(_) => return Ok(Qnil),
+        }
+    }
+}
+/// C: `Fbuffer_local_value`, src/buffer.c.
+fn f_buffer_local_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let result = it.buffer_local_value_raw(a[0], a[1])?;
+    if result == Qunbound {
+        return Err(it.xsignal1(Qvoid_variable, a[0]));
+    }
+    Ok(result)
+}
+/// C: `Fbuffer_local_variables`, src/buffer.c — `local_var_alist`
+/// entries (next slice) then the per-buffer slots.
+fn f_buffer_local_variables(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let buf = it.decode_buffer(a[0])?;
+    let mut result = Qnil;
+    // C: buffer_local_variables_1 over FOR_EACH_PER_BUFFER_OBJECT_AT,
+    // which stops before `undo_list`; that one is added last.
+    let mut slots: Vec<(BufferSlot, LispObject)> = BufferSlot::ALL
+        .iter()
+        .filter(|s| **s != BufferSlot::UndoList)
+        .map(|s| (*s, Qnil))
+        .collect();
+    slots.push((BufferSlot::UndoList, Qbuffer_undo_list));
+    for (slot, forced_sym) in slots {
+        let idx = slot.local_flag();
+        let psym = it.per_buffer_symbols[slot as usize];
+        if (idx == -1 || it.per_buffer_value_p(buf, slot)) && psym.is_symbol() && !psym.is_nil() {
+            let sym = if forced_sym.is_nil() {
+                psym
+            } else {
+                forced_sym
+            };
+            let val = it.per_buffer_value(buf, slot);
+            let tem = if val == Qunbound {
+                sym
+            } else {
+                it.heap.cons(sym, val)
+            };
+            result = it.heap.cons(tem, result);
+        }
+    }
+    Ok(result)
 }
 fn f_subrp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(bool_to_lisp(it.heap.subr(a[0]).is_some()))
@@ -1349,7 +1713,7 @@ fn f_integerp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(bool_to_lisp(it.integerp(a[0])))
 }
 fn f_integer_or_marker_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.integerp(a[0])))
+    Ok(bool_to_lisp(it.integerp(a[0]) || it.heap.is_marker(a[0])))
 }
 /// C: `Fnatnump`.
 fn f_natnump(it: &mut Interp, a: &[LispObject]) -> EvalResult {
@@ -1364,7 +1728,7 @@ fn f_numberp(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(bool_to_lisp(it.numberp(a[0])))
 }
 fn f_number_or_marker_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    Ok(bool_to_lisp(it.numberp(a[0])))
+    Ok(bool_to_lisp(it.numberp(a[0]) || it.heap.is_marker(a[0])))
 }
 fn f_floatp(_it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(bool_to_lisp(a[0].is_float()))
@@ -1652,15 +2016,6 @@ fn f_default_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
 }
 fn f_set_default(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     it.set_default(a[0], a[1])
-}
-/// C: `Flocal_variable_p` — no buffer-locals exist yet.
-fn f_local_variable_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    Ok(Qnil)
-}
-fn f_local_variable_if_set_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    Ok(Qnil)
 }
 fn f_variable_binding_locus(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     it.check_symbol(a[0])?;
@@ -2064,6 +2419,8 @@ pub fn syms_of_data(it: &mut Interp) {
     it.defsubr("set-default", 2, 2, f_set_default);
     it.defsubr("local-variable-p", 1, 2, f_local_variable_p);
     it.defsubr("local-variable-if-set-p", 1, 2, f_local_variable_if_set_p);
+    it.defsubr("buffer-local-value", 2, 2, f_buffer_local_value);
+    it.defsubr("buffer-local-variables", 0, 1, f_buffer_local_variables);
     it.defsubr("variable-binding-locus", 1, 1, f_variable_binding_locus);
     it.defsubr("aref", 2, 2, f_aref);
     it.defsubr("aset", 3, 3, f_aset);

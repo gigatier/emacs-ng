@@ -2,48 +2,59 @@
 
 ## Current status
 
-**Phase 2 (evaluator) — in progress; core, numbers, hash-table,
-string and `format` slices green (2026-11-21).** `crates/eval`
-evaluates Elisp: `eval_sub`, funcall/apply, interpreted closures,
-dynamic + lexical binding, the specpdl, catch/throw, condition-case,
+**Phase 3 (buffers and text) — in progress; first slice green
+(2026-11-21). Phase 2 milestone reached.** `crates/eval` evaluates
+Elisp: `eval_sub`, funcall/apply, interpreted closures, dynamic +
+lexical binding, the specpdl, catch/throw, condition-case,
 handler-bind, signals with C's handler search, all of eval.c's special
-forms, data.c with full bignum/float arithmetic, all of floatfns.c,
-fns.c except its buffer-dependent functions (hash tables with C's exact
-layout and weak tables swept by the GC, the string family, base64,
-md5/sha), editfns.c's `format`/`format-message`/`message`/`propertize`
-(`styled_format` ported in full, over a C-`printf` emulation), and the
-alloc.c/print.c/lread.c primitives a REPL needs. The golden corpus
-(`tests/golden/*.el`, 12 files, 1496 forms incl. error cases) is
+forms, data.c with full bignum/float arithmetic and bool-vectors, all of
+floatfns.c, fns.c except its buffer-dependent functions (hash tables
+with C's exact layout and weak tables swept by the GC, the string
+family, base64, md5/sha), editfns.c's `format`/`format-message`/
+`message`/`propertize` (`styled_format` ported in full), and the
+alloc.c/print.c/lread.c primitives a REPL needs. `crates/buffer` (new)
+holds buffer.c, marker.c, insdel.c, undo.c, the buffer-position half of
+editfns.c and `find_newline`: gap-buffer text with byte/char duality,
+markers with insertion types and adjustment, undo recording, the change
+hooks, narrowing (incl. labeled restrictions), excursions, and
+`DEFVAR_PER_BUFFER` variables (`buffer-undo-list`, `fill-column`, ...)
+with C's `let` semantics (`SPECPDL_LET_LOCAL`/`LET_DEFAULT`). The
+object representation (`Vectorlike::Buffer`/`Marker`, GC marking,
+`unchain_dead_markers`) is in lisp-core; the binary and golden harness
+moved to `crates/remacs`, whose `--golden` driver now mirrors
+`driver.el` exactly: the file sits in a `" *temp*"` buffer that stays
+current and `read` advances point in it. The golden corpus
+(`tests/golden/*.el`, 14 files, 1732 forms incl. error cases) is
 **byte-identical** to the 30.2 oracle, also under GC stress
 (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
 reached (Phase 1: 106/106 corpus files byte-identical).
-Size check (2026-11-21, after bool-vectors): 22.5K lines of Rust
-(lisp-core 5.8K, reader 3.1K, eval 13.4K, test-oracle 0.2K;
-`find crates -name '*.rs' | xargs cat | wc -l`)
-against the 40.6K lines of C in scope for Phases 0–2 (lisp.h, alloc.c,
-lread.c, print.c, eval.c, data.c, fns.c, floatfns.c, bignum.c); the
-whole C core is 559K lines. (Figures of 31.8K–39.3K reported earlier
-the same day were wrong: the shell glob used counted every file twice.) DEFUN coverage by C file (341 subrs defined; counted by
-name against the C `DEFUN`s): eval.c 50/50, data.c 111/120,
-fns.c 98/107, floatfns.c 25/25, alloc.c 17/22, print.c 9/11,
-lread.c 12/20, character.c 7/10, editfns.c 11/80 (the rest is
-buffer positions and text), doc.c 1/6 — every gap is listed under
-"Deferred" below with its reason (an earlier figure of 94/107 for
-fns.c was an overcount from a grep that missed multi-line
-registrations).
+Size check (2026-11-21, after the buffers slice): 29.1K lines of Rust
+(lisp-core 7.0K, reader 3.2K, eval 13.8K, buffer 4.6K, remacs 0.3K,
+test-oracle 0.2K; `find crates -name '*.rs' | xargs cat | wc -l`)
+against the 57.2K lines of C in scope for Phases 0–3 so far (lisp.h,
+alloc.c, lread.c, print.c, eval.c, data.c, fns.c, floatfns.c, bignum.c,
+buffer.c, buffer.h, insdel.c, marker.c, undo.c, editfns.c); the whole C
+core is 559K lines. DEFUN coverage by C file (429 subrs defined;
+counted by name against the C `DEFUN`s): eval.c 50/50, data.c 111/120,
+fns.c 98/107, floatfns.c 25/25, alloc.c 18/22, print.c 9/11,
+lread.c 12/20, character.c 7/10, editfns.c 60/80, buffer.c 29/53,
+marker.c 7/7, insdel.c 1/1, undo.c 1/1, doc.c 1/6 — every gap is listed
+under "Deferred" below with its reason.
 **Bootstrap probe:** `byte-run.el` and `backquote.el` load, so `defun`
 and `defmacro` work. `subr.el` stops on keymap construction
 (`make-keymap`, `make-sparse-keymap`, `define-key`,
 `set-keymap-parent`, `use-global-map`, `current-global-map`),
-`make-variable-buffer-local`, `format-message`, and the variables
-`system-type`, `emacs-version`, `minibuffer-local-map` — nothing else
-in its load path is missing (measured by stubbing those and reloading).
-Bool-vectors landed 2026-11-21 (alloc.c constructors, data.c's eight
-`bool-vector-*` operations, the `#&N"…"` read/print syntax, and every
-fns.c sequence primitive that branches on `BOOL_VECTOR_P`; corpus
-`boolvector.el`, 254 forms). Next: Phase 3, whose char-tables and
-buffer-locals (with a minimal keymap-construction subset of keymap.c)
-are what `subr.el` needs.
+`make-variable-buffer-local`, and the variables `system-type`,
+`emacs-version`, `minibuffer-local-map` — nothing else in its load path
+is missing (measured by stubbing those and reloading).
+Next Phase 3 slice: `SYMBOL_LOCALIZED` buffer-local variables
+(`make-variable-buffer-local`, `make-local-variable`,
+`kill-local-variable`, `kill-all-local-variables`, the
+`local_var_alist` swap in `set_buffer_internal_2`), then char-tables
+(chartab.c, so case/syntax/display tables and `char-width-table` can
+exist), then intervals/text properties on buffer text and overlays;
+with a minimal keymap-construction subset of keymap.c that is what
+`subr.el` needs.
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
   gitignored).
@@ -645,6 +656,158 @@ doublings, interleaved uninterns):
   (`thaw_read_object`) — same functions, same point in time. Only the
   reader crate's own tests can observe a frozen table (printed as its
   raw pairs).
+
+## Phase 3 — buffers and text [crate: buffer]
+
+### Architecture
+- `struct buffer` / `struct buffer_text` / `struct Lisp_Marker` live in
+  lisp-core (`buffer.rs`, `marker.rs`) as `Vectorlike::Buffer(Box<..>)`
+  and `Vectorlike::Marker`, so the GC marks the `BVAR` slots and
+  base buffer (C: `mark_buffer`) and drops dead markers from each live
+  buffer's chain before sweeping (C: `unchain_dead_markers`); the marker
+  chain itself is weak, as in C. `Vbuffer_alist` and `buffer_defaults`
+  are rooted in `Heap`.
+- The gap buffer is `BufferText` (`gap_left`/`gap_right`/`make_gap` as
+  in insdel.c; the reference Darwin build never shrinks the gap and
+  neither do we; `GAP_BYTES_DFL` 2000, initial gap 20, `modiff_incr`
+  logarithmic — all pinned by the corpus via `gap-position`/`gap-size`/
+  `buffer-modified-tick`). `BUF_FETCH_BYTE` at `Z` yields C's `'\0'`
+  anchor.
+- Char/byte position conversion is marker.c's `CONSIDER` scan from the
+  closest of PT/GPT/BEGV/ZV/BEG/Z (identical results; C additionally
+  consults and plants cache markers — see divergences).
+- Lisp-visible primitives are free functions in `crates/buffer` over
+  `eval::Interp` (a crate cannot add inherent methods to `Interp`);
+  `buffer::init` registers them and creates `*scratch*` (C:
+  `init_buffer_once` + `syms_of_*` + `init_buffer`). The binary that
+  wires every phase is `crates/remacs`.
+- `Interp.current_buffer`, `set_buffer_internal`, `DEFVAR_PER_BUFFER`
+  (`Fwd::BufferObj`) and the `LetKind::{Plain,Local,Default}` specpdl
+  kinds live in eval, because `find_symbol_value`/`set_internal`/
+  `specbind`/`unbind_to` branch on them (C: data.c, eval.c).
+- File-scope C globals of the ported files (`combine_after_change_list`,
+  `pending_boundary`, `labeled_restrictions`, `point_before_last_
+  command_or_undo`, ...) are rooted `Interp::globals` slots registered
+  at init.
+
+### Ported from buffer.c
+- [x] `get-buffer get-buffer-create generate-new-buffer-name buffer-name
+      buffer-last-name buffer-file-name buffer-base-buffer buffer-live-p
+      buffer-list current-buffer set-buffer rename-buffer other-buffer
+      kill-buffer bury-buffer-internal set-buffer-major-mode erase-buffer
+      buffer-enable-undo barf-if-buffer-read-only set-buffer-multibyte
+      buffer-modified-p set-buffer-modified-p restore-buffer-modified-p
+      buffer-modified-tick internal--set-buffer-modified-tick
+      buffer-chars-modified-tick force-mode-line-update` plus
+      `buffer-local-value buffer-local-variables` (eval), `reset_buffer`,
+      `reset_buffer_local_variables` (per-buffer part), `init_buffer_once`
+      defaults, all `DEFVAR_PER_BUFFER` variables (65) with their
+      `choice`/`range`/function predicates (`wrong_choice`,
+      `wrong_range`), `enable-multibyte-characters` read-only, the
+      buffer.c `DEFVAR`s.
+### Ported from marker.c (complete) and alloc.c/editfns.c marker constructors
+- [x] `make-marker marker-buffer marker-position marker-last-position
+      set-marker copy-marker marker-insertion-type
+      set-marker-insertion-type point-marker point-min-marker
+      point-max-marker mark-marker`; `attach_marker`, `unchain_marker`,
+      `set_marker_internal` (restricted/unrestricted, clipping, byte
+      position trust rules), `build_marker`; markers in `equal`,
+      `sxhash-equal`, `value<`, and as positions everywhere
+      (`fix_position`, `CHECK_FIXNUM_COERCE_MARKER`).
+### Ported from insdel.c
+- [x] `insert_1_both insert_from_string(_1) insert_from_buffer(_1)
+      insert{,_and_inherit,_before_markers,_before_markers_and_inherit}
+      del_range del_range_1 del_range_both del_range_2 replace_range
+      copy_text chars_in_text adjust_markers_for_{insert,delete,replace}
+      adjust_markers_bytepos adjust_point prepare_to_modify_buffer(_1)
+      modify_text signal_before_change signal_after_change
+      run_undoable_change combine-after-change-execute` and the
+      `combine-after-change-calls`/`inhibit-modification-hooks` variables.
+### Ported from undo.c
+- [x] `record_insert record_delete record_marker_adjustments
+      record_first_change record_point record_change prepare_record
+      undo-boundary` and the undo variables (C defaults).
+### Ported from editfns.c (buffer-position half)
+- [x] `point goto-char point-min point-max buffer-size region-beginning
+      region-end gap-position gap-size position-bytes byte-to-position
+      following-char preceding-char bobp eobp bolp eolp char-after
+      char-before insert insert-and-inherit insert-before-markers
+      insert-before-markers-and-inherit insert-char insert-byte
+      buffer-substring buffer-substring-no-properties buffer-string
+      insert-buffer-substring compare-buffer-substrings
+      subst-char-in-region delete-region delete-and-extract-region widen
+      narrow-to-region internal--labeled-narrow-to-region
+      internal--labeled-widen save-restriction save-excursion
+      save-current-buffer pos-bol pos-eol line-beginning-position
+      line-end-position constrain-to-field` (the field part needs text
+      properties: it returns NEW-POS as C does when no field is present);
+      `set_point`/`set_point_both`/`set_point_from_marker`
+      (intervals.c, without intervals), `validate_region`,
+      `make_buffer_string(_both)`, the labeled-restriction machinery.
+### Ported from search.c
+- [x] `find_newline find_newline_no_quit find_before_next_newline
+      scan_newline_from_point` (no newline cache; identical results).
+### Ported in eval for this phase
+- [x] `read` from a buffer stream (point advances as in C; `end-of-file`
+      leaves point at ZV), `bufferp markerp integer-or-marker-p
+      number-or-marker-p local-variable-p local-variable-if-set-p`,
+      `type-of`/`cl-type-of` → `buffer`/`marker`, `value<` on buffers
+      (by name) and markers, the `run-hooks` variable, `mark-inactive`
+      error.
+
+### Differential coverage
+- `tests/golden/buffers.el` (128 forms) and `insdel.el` (108 forms):
+  byte-identical, also under `REMACS_GC_STRESS=1`. Corpus rules for
+  buffers (also in `tests/golden/README.md`): every form restores the
+  current buffer (the driver reads the next form from it); buffers named
+  with a leading space have undo disabled; Lisp-defined hooks and
+  functions GNU Emacs preloads (`undo-auto--undoable-change`,
+  `uniquify--rename-buffer-advice`, `fundamental-mode`,
+  `kill-buffer-hook`) get the same no-op definitions on both sides;
+  avoid `(buffer-list)` as a value and killing the current buffer
+  without a `save-current-buffer` (GNU Emacs falls back to
+  `*Messages*`, which does not exist here).
+
+### Deferred within Phase 3 (next slices)
+- `SYMBOL_LOCALIZED` buffer-locals: `make-variable-buffer-local
+  make-local-variable kill-local-variable kill-all-local-variables`, the
+  `local_var_alist` walk of `reset_buffer_local_variables` and of
+  `buffer-local-variables`, the binding swap in `set_buffer_internal_2`,
+  `LET_LOCAL`/`LET_DEFAULT` for localized symbols.
+- Text properties on buffer text (intervals.c: `offset_intervals`,
+  `graft_intervals_into_buffer`, `verify_interval_modification`,
+  `report_interval_modification`, `copy_intervals_to_string`; the
+  `inhibit-read-only` property in `barf-if-buffer-read-only`; `field`
+  properties in `constrain-to-field` and the `field-*` functions).
+- Overlays (itree.c + the `overlay-*` DEFUNs), indirect buffers
+  (`make-indirect-buffer`, `buffer-swap-text`, `pt_marker`/`begv_marker`/
+  `zv_marker`), `get-file-buffer`/`get-truename-buffer`/`find-buffer`
+  (files), `transpose-regions`, `replace-buffer-contents`,
+  `translate-region-internal`, `truncate_undo_list` (GC-time undo
+  trimming against `undo-limit`), `record_property_change`,
+  `compact_buffer`, the user/system functions of editfns.c (`user-uid`
+  ... `emacs-pid`, `system-name`: Phase 7), `current-message` (Phase 6),
+  char-table lookups (`char_table_translate` in
+  `compare-buffer-substrings` folds ASCII only; the case tables of
+  `reset_buffer_local_variables` are nil), `cursor_in_non_selected_
+  windows`-style redisplay bookkeeping, `select-active-regions` region
+  saving and file locking in `prepare_to_modify_buffer_1`.
+
+### Known divergences (buffers)
+- `buf_charpos_to_bytepos` does not plant C's cache markers for far
+  positions (> 5000 chars from a known one in a multibyte buffer); such
+  a marker can show up in C's `buffer-undo-list` marker adjustments.
+- `generate-new-buffer-name` on a space-prefixed name uses a random
+  suffix in C too; the value is unreproducible on both sides.
+- `other-buffer`/`kill-buffer` of the current buffer: no frames, so the
+  fallback is the first non-hidden live buffer, else
+  `get-scratch-buffer-create` (Lisp); GNU Emacs -Q has `*Messages*`.
+- Lisp-level state GNU Emacs has from preloaded files (`deactivate-mark`
+  made buffer-local by simple.el, `undo-outer-limit` reset to nil,
+  `fundamental-mode`, `kill-buffer-hook`) is absent until those files
+  load; the corpus avoids depending on it.
+- `read` from a unibyte buffer decodes byte sequences that happen to be
+  valid UTF-8 as characters (C reads raw bytes).
 
 ## Conventions log
 

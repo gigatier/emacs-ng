@@ -20,11 +20,13 @@
 
 mod arena;
 mod boolvector;
+pub mod buffer;
 pub mod character;
 mod cons;
 mod equal;
 mod hashtable;
 mod heap;
+mod marker;
 mod obarray;
 mod object;
 mod string;
@@ -35,6 +37,11 @@ mod textprop;
 mod vector;
 
 pub use boolvector::{BOOL_VECTOR_BITS_PER_CHAR, BoolVector, BoolVectorOp, bool_vector_bytes};
+pub use buffer::{
+    BEG, BEG_BYTE, BUF_BYTES_MAX, Buffer, BufferOverflow, BufferSlot, BufferText, GAP_BYTES_DFL,
+    GAP_BYTES_MIN, LAST_PER_BUFFER_IDX, MAX_PER_BUFFER_VARS, N_BUFFER_SLOTS,
+    NONEXISTENT_MODTIME_NSECS, UNKNOWN_MODTIME_NSECS, modiff_incr,
+};
 pub use cons::Cons;
 pub use equal::{EqualError, EqualKind, EqualTable};
 pub use hashtable::{
@@ -42,6 +49,7 @@ pub use hashtable::{
     HashTableTest, StdTest, Weakness,
 };
 pub use heap::{ConsedCounts, GC_DEFAULT_THRESHOLD, GcStats, Heap, ObLookup};
+pub use marker::Marker;
 pub use obarray::{
     OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BITS, Obarray, reduce_emacs_uint_to_hash_hash, sxhash_combine,
 };

@@ -120,6 +120,56 @@ impl Interp {
         }
     }
 
+    /// C: `read_internal_start` + `read0` with a buffer stream: read one
+    /// form from point, leaving point after it (C: `readchar` /
+    /// `unreadchar` move `BUF_PT`). A dead buffer or no text before the
+    /// end of the accessible region signals `end-of-file`.
+    pub fn read_from_buffer(&mut self, buffer: LispObject) -> EvalResult {
+        let (pt, pt_byte, zv, zv_byte, multibyte, bytes) = {
+            let b = self.heap.buffer(buffer).expect("buffer");
+            if !b.is_live() {
+                return Err(self.xsignal0(Qend_of_file));
+            }
+            (
+                b.pt,
+                b.pt_byte,
+                b.zv,
+                b.zv_byte,
+                b.multibyte(),
+                b.text.copy_bytes(b.pt_byte, b.zv_byte),
+            )
+        };
+        let src = internal_to_string(&bytes);
+        match reader::read_from_string(&mut self.heap, &src) {
+            Ok((obj, consumed_bytes)) => {
+                self.thaw_read_object(obj)?;
+                let consumed = &src.as_bytes()[..consumed_bytes];
+                let nchars = lisp_core::character::multibyte_chars_in_text(consumed);
+                let (new_pt, new_pt_byte) = if multibyte {
+                    (pt + nchars, pt_byte + consumed_bytes)
+                } else {
+                    (pt + nchars, pt_byte + nchars)
+                };
+                if let Some(b) = self.heap.buffer_mut(buffer) {
+                    b.pt = new_pt.min(zv);
+                    b.pt_byte = new_pt_byte.min(zv_byte);
+                }
+                Ok(obj)
+            }
+            Err(e) => {
+                // C consumed the characters it looked at; at end of file
+                // that is everything up to ZV.
+                if matches!(e, reader::ReadError::EndOfFile)
+                    && let Some(b) = self.heap.buffer_mut(buffer)
+                {
+                    b.pt = zv;
+                    b.pt_byte = zv_byte;
+                }
+                Err(self.read_error_to_unwind(e))
+            }
+        }
+    }
+
     /// C: `Fload` (minimal). Returns t when loaded, nil when NOERROR
     /// and the file is missing.
     pub fn load(
@@ -312,15 +362,22 @@ fn f_read_from_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     it.read_from_string(a[0], a[1], a[2])
 }
 
-/// C: `Fread` — only string streams are supported in this slice.
+/// C: `Fread` — string and buffer streams (markers, functions and stdin
+/// are later slices).
 fn f_read(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let stream = a[0];
+    let mut stream = a[0];
+    if stream.is_nil() {
+        stream = it.var(Qstandard_input);
+    }
     if stream.is_string() {
         let r = it.read_from_string(stream, Qnil, Qnil)?;
         return Ok(it.heap.car(r));
     }
+    if it.heap.is_buffer(stream) {
+        return it.read_from_buffer(stream);
+    }
     Err(it.error(
-        "`read' from a non-string stream is not available yet (buffers: Phase 3; stdin: Phase 7)",
+        "`read' from this stream is not available yet (markers/functions: Phase 3; stdin: Phase 7)",
     ))
 }
 
