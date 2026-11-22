@@ -129,14 +129,82 @@ pub fn reset_buffer(it: &mut Interp, b: LispObject) {
 }
 
 /// C: `reset_buffer_local_variables` — reset B's local variables to their
-/// defaults (PERMANENT_TOO: even the permanent ones). The
-/// `local_var_alist` walk (variables made local with
-/// `make-local-variable`) arrives with buffer-local variables; the case
-/// tables arrive with char-tables.
-pub fn reset_buffer_local_variables(it: &mut Interp, b: LispObject, permanent_too: bool) {
+/// defaults. PERMANENT_TOO as in C: 0 keeps `permanent-local` variables,
+/// 1 drops the whole `local_var_alist` without looking, 2 kills even the
+/// permanent ones. (The case tables arrive with char-tables.)
+pub fn reset_buffer_local_variables(it: &mut Interp, b: LispObject, permanent_too: i32) -> R {
     let fundamental = it.global(g().qs_fundamental);
     let defaults = it.heap.buffer_defaults();
     let default_slots: Vec<LispObject> = buf(it, defaults).slots.clone();
+    // Reset all (or most) per-buffer variables to their defaults.
+    if permanent_too == 1 {
+        buf_mut(it, b).set_bvar(BufferSlot::LocalVarAlist, Qnil);
+    } else {
+        let mut tmp = buf(it, b).bvar(BufferSlot::LocalVarAlist);
+        let mut last = Qnil;
+        while tmp.is_cons() {
+            let next = it.heap.cdr(tmp);
+            let elt = it.heap.car(tmp);
+            let local_var = it.heap.car(elt);
+            let prop = it.fget(local_var, Qpermanent_local)?;
+            // Watchers are run *before* modifying the var.
+            if it.heap.symbol(local_var).trapped_write == TrappedWrite::Trapped {
+                let cb = it.current_buffer;
+                it.notify_variable_watchers(local_var, Qnil, Qmakunbound, cb)?;
+            }
+            // Need not do anything if some other buffer's binding is now
+            // cached.
+            if let Redirect::Localized(idx) = it.heap.symbol(local_var).redirect
+                && it.heap.blv(idx).where_ == b
+            {
+                // Symbol is set up for this buffer's old local value: swap
+                // it out!
+                it.heap.swap_in_global_binding(local_var);
+            }
+            if !prop.is_nil() && permanent_too == 0 {
+                // If permanent-local, keep it.
+                last = tmp;
+                if prop == Qpermanent_local_hook {
+                    // This is a partially permanent hook variable. Preserve
+                    // only the elements that want to be preserved.
+                    let list = it.heap.cdr(elt);
+                    let mut newlist = if !list.is_cons() {
+                        list
+                    } else {
+                        let mut acc = Qnil;
+                        let mut l = list;
+                        while l.is_cons() {
+                            let e = it.heap.car(l);
+                            // Preserve element ELT if it's t, or if it is a
+                            // function with a `permanent-local-hook'
+                            // property.
+                            if e == Qt
+                                || (e.is_symbol() && !it.fget(e, Qpermanent_local_hook)?.is_nil())
+                            {
+                                acc = it.heap.cons(e, acc);
+                            }
+                            l = it.heap.cdr(l);
+                        }
+                        acc
+                    };
+                    // C: Fnreverse (newlist) — unconditionally, so a
+                    // non-list value signals wrong-type-argument arrayp.
+                    newlist = it.fnreverse(newlist)?;
+                    if it.heap.symbol(local_var).trapped_write == TrappedWrite::Trapped {
+                        let cb = it.current_buffer;
+                        it.notify_variable_watchers(local_var, newlist, Qmakunbound, cb)?;
+                    }
+                    it.heap.set_cdr(elt, newlist);
+                }
+            } else if last.is_nil() {
+                // Delete this local variable.
+                buf_mut(it, b).set_bvar(BufferSlot::LocalVarAlist, next);
+            } else {
+                it.heap.set_cdr(last, next);
+            }
+            tmp = next;
+        }
+    }
     let bb = buf_mut(it, b);
     // Reset the major mode to Fundamental, together with all the things
     // that depend on the major mode. default-major-mode is handled at a
@@ -150,15 +218,11 @@ pub fn reset_buffer_local_variables(it: &mut Interp, b: LispObject, permanent_to
     bb.set_bvar(BufferSlot::CaseCanonTable, Qnil);
     bb.set_bvar(BufferSlot::CaseEqvTable, Qnil);
     bb.set_bvar(BufferSlot::InvisibilitySpec, Qt);
-    // Reset all (or most) per-buffer variables to their defaults.
-    if permanent_too {
-        bb.set_bvar(BufferSlot::LocalVarAlist, Qnil);
-    }
     for i in 0..LAST_PER_BUFFER_IDX {
         let permanent = BufferSlot::ALL
             .iter()
             .any(|s| s.local_flag() as usize == i && s.permanent_local());
-        if permanent_too || !permanent {
+        if permanent_too != 0 || !permanent {
             bb.local_flags[i] = 0;
         }
     }
@@ -168,10 +232,21 @@ pub fn reset_buffer_local_variables(it: &mut Interp, b: LispObject, permanent_to
             continue;
         }
         let idx = slot.local_flag();
-        if idx > 0 && (permanent_too || !slot.permanent_local()) {
+        if idx > 0 && (permanent_too != 0 || !slot.permanent_local()) {
             bb.set_bvar(slot, default_slots[slot as usize]);
         }
     }
+    Ok(())
+}
+
+/// C: `Fkill_all_local_variables`.
+fn f_kill_all_local_variables(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
+    it.run_hook(Qchange_major_mode_hook)?;
+    // Actually eliminate all local bindings of this buffer.
+    let cb = it.current_buffer;
+    reset_buffer_local_variables(it, cb, if a[0].is_nil() { 0 } else { 2 })?;
+    // C: bset_update_mode_line (redisplay).
+    Ok(Qnil)
 }
 
 /// C: `Fget_buffer_create`.
@@ -210,7 +285,7 @@ pub fn get_buffer_create(
     b.set_bvar(BufferSlot::UndoList, if hidden { Qt } else { Qnil });
     let buffer = it.heap.make_buffer(b);
     reset_buffer(it, buffer);
-    reset_buffer_local_variables(it, buffer, true);
+    reset_buffer_local_variables(it, buffer, 1)?;
     let mark = f_make_marker(it, &[])?;
     buf_mut(it, buffer).set_bvar(BufferSlot::Mark, mark);
     buf_mut(it, buffer).text.markers.clear();
@@ -544,7 +619,7 @@ fn f_kill_buffer(it: &mut Interp, a: &[LispObject]) -> eval::EvalResult {
     // won't be protected from GC. They would be protected if they
     // happened to remain cached in their symbols. This gets rid of them
     // for certain.
-    reset_buffer_local_variables(it, buffer, true);
+    reset_buffer_local_variables(it, buffer, 1)?;
     {
         let b = buf_mut(it, buffer);
         let name = b.bvar(BufferSlot::Name);
@@ -1010,8 +1085,13 @@ pub fn init_buffer_once(it: &mut Interp) {
     it.heap.set_buffer_alist(Qnil);
     it.fput(Qkill_buffer_hook, Qpermanent_local, Qt)
         .expect("put on a builtin symbol");
-    // C: Vprin1_to_string_buffer (" prin1") arrives with buffer streams
-    // for the printer; *scratch* is created by init_buffer.
+    // Super-magic invisible buffer (C: Vprin1_to_string_buffer), created
+    // before Vbuffer_alist is reset so it is in no buffer list.
+    let name = it.heap.make_string(" prin1");
+    let prin1 = get_buffer_create(it, name, Qt).expect("create \" prin1\"");
+    it.prin1_to_string_buffer = prin1;
+    it.heap.set_buffer_alist(Qnil);
+    // *scratch* is created by init_buffer.
 }
 
 /// C: `init_buffer` — create `*scratch*` and make it current, with
@@ -1233,6 +1313,12 @@ pub fn syms_of_buffer(it: &mut Interp) {
     // C: keyboard.c's `deactivate-mark` and callint.c's
     // `mark-even-if-inactive`, read by the editing primitives here.
     it.defvar_lisp(Qdeactivate_mark, Qnil);
+    // C: Fmake_variable_buffer_local (Qdeactivate_mark) in syms_of_keyboard,
+    // and (Qcase_fold_search) in syms_of_buffer.
+    it.make_variable_buffer_local(Qdeactivate_mark)
+        .expect("make deactivate-mark buffer-local");
+    it.make_variable_buffer_local(Qcase_fold_search)
+        .expect("make case-fold-search buffer-local");
     it.defvar_lisp(Qmark_even_if_inactive, Qt);
 
     it.defsubr("buffer-live-p", 1, 1, f_buffer_live_p);
@@ -1277,4 +1363,5 @@ pub fn syms_of_buffer(it: &mut Interp) {
     it.defsubr("barf-if-buffer-read-only", 0, 1, f_barf_if_buffer_read_only);
     it.defsubr("erase-buffer", 0, 0, f_erase_buffer);
     it.defsubr("set-buffer-multibyte", 1, 1, f_set_buffer_multibyte);
+    it.defsubr("kill-all-local-variables", 0, 1, f_kill_all_local_variables);
 }

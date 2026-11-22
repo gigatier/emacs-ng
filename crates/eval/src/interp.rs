@@ -180,6 +180,11 @@ pub struct Interp {
     /// C: `buffer_local_symbols` — the variable symbol of each `BVAR`
     /// slot that `DEFVAR_PER_BUFFER` declared (nil otherwise).
     pub per_buffer_symbols: Vec<LispObject>,
+    /// C: `Vprin1_to_string_buffer`, src/print.c — the hidden `" prin1"`
+    /// buffer that is current while `prin1-to-string` and friends print,
+    /// so buffer-local print settings of the caller's buffer do not
+    /// apply. Nil until the buffer crate creates it.
+    pub prin1_to_string_buffer: LispObject,
     /// Rooted Lisp globals owned by later crates (C: the `staticpro`'d
     /// file-scope variables of buffer.c, insdel.c, undo.c, ...), see
     /// [`Interp::register_global`].
@@ -215,6 +220,7 @@ impl Interp {
             noninteractive_need_newline: false,
             current_buffer: Qnil,
             per_buffer_symbols: vec![Qnil; lisp_core::N_BUFFER_SLOTS],
+            prin1_to_string_buffer: Qnil,
             globals: Vec::new(),
             out: Output::Stdout(std::io::BufWriter::new(std::io::stdout())),
         };
@@ -346,6 +352,23 @@ impl Interp {
         self.per_buffer_symbols[slot as usize] = sym;
     }
 
+    /// C: `print_prepare` on `Vprin1_to_string_buffer` — run F with the
+    /// `" prin1"` buffer current (and the caller's buffer restored after),
+    /// so that buffer-local values of the print variables are the ones of
+    /// that buffer, as in C.
+    pub fn with_prin1_buffer<T>(&mut self, f: impl FnOnce(&mut Interp) -> T) -> T {
+        let old = self.current_buffer;
+        let p = self.prin1_to_string_buffer;
+        if self.heap.is_live_buffer(p) && p != old && self.heap.is_live_buffer(old) {
+            self.set_buffer_internal(p);
+            let r = f(self);
+            self.set_buffer_internal(old);
+            r
+        } else {
+            f(self)
+        }
+    }
+
     /// Register a GC-rooted global slot holding VALUE and return its
     /// index (C: `staticpro (&Vfoo)`). Crates register their globals in
     /// a fixed order at init, so the indices are stable.
@@ -371,7 +394,39 @@ impl Interp {
         if self.current_buffer == buffer {
             return;
         }
+        let old_buf = self.current_buffer;
         self.current_buffer = buffer;
+        // C: indirect buffers share the base buffer's undo list and keep
+        // PT/BEGV/ZV in markers (record_buffer_markers /
+        // fetch_buffer_markers) — later.
+        // Look down buffer's list of local Lisp variables to find and
+        // update any that forward into C variables; then do the same with
+        // any others that were local to the previous buffer.
+        for b in [buffer, old_buf] {
+            if !self.heap.is_buffer(b) {
+                continue;
+            }
+            let mut tail = self
+                .heap
+                .buffer(b)
+                .map(|b| b.bvar(lisp_core::BufferSlot::LocalVarAlist))
+                .unwrap_or(Qnil);
+            while tail.is_cons() {
+                let var = self.heap.car(self.heap.car(tail));
+                if var.is_symbol()
+                    && let lisp_core::Redirect::Localized(idx) = self.heap.symbol(var).redirect
+                    && self.heap.blv(idx).fwd.is_some()
+                {
+                    // Just reference the variable to cause it to become set
+                    // for this buffer.
+                    self.swap_in_symval_forwarding(var, idx);
+                }
+                tail = self.heap.cdr(tail);
+            }
+            if buffer == old_buf {
+                break;
+            }
+        }
     }
 
     /// Read a built-in variable's value cell directly (C: reading the
@@ -434,6 +489,7 @@ impl Interp {
             Vec::with_capacity(self.roots.len() + self.specpdl.len() * 2 + self.handlers.len() * 2);
         extra.extend_from_slice(&self.roots);
         extra.push(self.current_buffer);
+        extra.push(self.prin1_to_string_buffer);
         extra.extend_from_slice(&self.globals);
         for b in &self.specpdl {
             match b {

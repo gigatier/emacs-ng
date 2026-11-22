@@ -53,6 +53,34 @@ pub enum Fwd {
     },
 }
 
+/// Index of a [`Blv`] in the heap's buffer-local-value table.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct BlvIdx(pub u32);
+
+/// C: `struct Lisp_Buffer_Local_Value`, src/lisp.h — the state of a
+/// buffer-local variable: which buffer's binding is loaded and the cons
+/// cells holding the default and the loaded value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Blv {
+    /// C: `local_if_set` — merely setting the variable creates a local
+    /// binding for the current buffer (`make-variable-buffer-local`).
+    pub local_if_set: bool,
+    /// C: `found` — the binding now loaded was found in `where`'s alist
+    /// (equivalently `defcell != valcell`).
+    pub found: bool,
+    /// C: `fwd` — a forwarding to the C variable the value is mirrored
+    /// into (a `DEFVAR_LISP`/`INT`/`BOOL` made buffer-local); never
+    /// `BufferObj`.
+    pub fwd: Option<Fwd>,
+    /// C: `where` — the buffer whose binding is loaded, or nil.
+    pub where_: LispObject,
+    /// C: `defcell` — `(SYMBOL . DEFAULT-VALUE)`.
+    pub defcell: LispObject,
+    /// C: `valcell` — the cons from `where`'s `local_var_alist`, or
+    /// `defcell` when the default binding is loaded.
+    pub valcell: LispObject,
+}
+
 /// C: `enum symbol_redirect`, src/lisp.h — how to find a symbol's value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Redirect {
@@ -61,11 +89,9 @@ pub enum Redirect {
     PlainVal,
     /// C: `SYMBOL_VARALIAS` — the value is really in the alias symbol.
     VarAlias(LispObject),
-    /// C: `SYMBOL_LOCALIZED` — a buffer-local variable (`struct
-    /// Lisp_Buffer_Local_Value`). The payload arrives with Phase 3; the
-    /// variant exists now so every `switch (redirect)` in the C has a
-    /// counterpart.
-    Localized,
+    /// C: `SYMBOL_LOCALIZED` — a buffer-local variable whose `struct
+    /// Lisp_Buffer_Local_Value` is [`Heap::blv`] at this index.
+    Localized(BlvIdx),
     /// C: `SYMBOL_FORWARDED` — a built-in variable; see [`Fwd`].
     Forwarded(Fwd),
 }

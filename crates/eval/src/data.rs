@@ -141,10 +141,17 @@ impl Interp {
                 Redirect::Forwarded(Fwd::BufferObj { slot, .. }) => {
                     return Ok(self.per_buffer_value(self.current_buffer, slot));
                 }
+                Redirect::Localized(idx) => {
+                    self.swap_in_symval_forwarding(sym, idx);
+                    return Ok(match self.heap.blv(idx).fwd {
+                        Some(_) => self.heap.simple_fwd_value(sym),
+                        None => self.heap.blv_value(idx),
+                    });
+                }
                 // Other forwarded variables keep their value in the cell
                 // (do_symval_forwarding reads the C global, which we
                 // store there directly).
-                Redirect::PlainVal | Redirect::Forwarded(_) | Redirect::Localized => {
+                Redirect::PlainVal | Redirect::Forwarded(_) => {
                     return Ok(s.value);
                 }
             }
@@ -170,9 +177,17 @@ impl Interp {
             match s.redirect {
                 Redirect::PlainVal => return Ok(if s.value == Qunbound { Qnil } else { Qt }),
                 Redirect::VarAlias(alias) => sym = alias,
-                // In set_internal, we un-forward vars when their value is
-                // set to Qunbound.
-                Redirect::Localized | Redirect::Forwarded(_) => return Ok(Qt),
+                Redirect::Localized(idx) => {
+                    // In set_internal, we un-forward vars when their value
+                    // is set to Qunbound.
+                    if self.heap.blv(idx).fwd.is_some() {
+                        return Ok(Qt);
+                    }
+                    self.swap_in_symval_forwarding(sym, idx);
+                    let v = self.heap.blv_value(idx);
+                    return Ok(if v == Qunbound { Qnil } else { Qt });
+                }
+                Redirect::Forwarded(_) => return Ok(Qt),
             }
         }
     }
@@ -230,6 +245,127 @@ impl Interp {
         }
     }
 
+    /// C: `buffer_lisp_local_variables`, src/buffer.c — the
+    /// `local_var_alist` of BUF as an alist of current values (a bare
+    /// symbol for a void binding unless CLONE).
+    pub fn buffer_lisp_local_variables(&mut self, buf: LispObject, clone: bool) -> EvalResult {
+        let mut result = Qnil;
+        let mut tail = self
+            .heap
+            .buffer(buf)
+            .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+            .unwrap_or(Qnil);
+        while tail.is_cons() {
+            let elt = self.heap.car(tail);
+            let sym = self.heap.car(elt);
+            // Reference each variable in the alist in buf. If inquiring
+            // about the current buffer, this gets the current values, so
+            // store them into the alist so the alist is up to date. If
+            // inquiring about some other buffer, this swaps out any values
+            // for that buffer, making the alist up to date automatically.
+            let mut val = self.find_symbol_value(sym)?;
+            // Use the current buffer value only if buf is the current
+            // buffer.
+            if buf != self.current_buffer {
+                val = self.heap.cdr(elt);
+            }
+            let entry = if !clone && val == Qunbound {
+                sym
+            } else {
+                self.heap.cons(sym, val)
+            };
+            result = self.heap.cons(entry, result);
+            tail = self.heap.cdr(tail);
+        }
+        Ok(result)
+    }
+
+    /// C: `swap_in_symval_forwarding`, src/data.c — load the current
+    /// buffer's binding of localized SYM into its blv (and the forwarded
+    /// value cell), if a different buffer's binding was loaded.
+    pub fn swap_in_symval_forwarding(&mut self, sym: LispObject, idx: BlvIdx) {
+        let blv = *self.heap.blv(idx);
+        let cb = self.current_buffer;
+        if blv.where_.is_nil() || blv.where_ != cb {
+            // Unload the previously loaded binding.
+            if blv.fwd.is_some() {
+                let v = self.heap.simple_fwd_value(sym);
+                self.heap.set_blv_value(idx, v);
+            }
+            // Choose the new binding.
+            let alist = self
+                .heap
+                .buffer(cb)
+                .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+                .unwrap_or(Qnil);
+            let mut tem1 = self.assq_no_quit(sym, alist);
+            let found = !tem1.is_nil();
+            if !found {
+                tem1 = blv.defcell;
+            }
+            // Load the new binding.
+            {
+                let b = self.heap.blv_mut(idx);
+                b.where_ = cb;
+                b.found = found;
+                b.valcell = tem1;
+            }
+            if let Some(fwd) = blv.fwd {
+                let v = self.heap.blv_value(idx);
+                self.heap.store_simple_fwd(sym, fwd, v);
+            }
+        }
+    }
+
+    /// C: `Fmake_variable_buffer_local`.
+    pub fn make_variable_buffer_local(&mut self, variable: LispObject) -> EvalResult {
+        self.check_symbol(variable)?;
+        let mut sym = variable;
+        let mut blv: Option<BlvIdx> = None;
+        let mut forwarded: Option<Fwd> = None;
+        let mut value = Qnil;
+        loop {
+            match self.heap.symbol(sym).redirect {
+                Redirect::VarAlias(alias) => sym = alias,
+                Redirect::PlainVal => {
+                    value = self.heap.symbol(sym).value;
+                    if value == Qunbound {
+                        value = Qnil;
+                    }
+                    break;
+                }
+                Redirect::Localized(idx) => {
+                    blv = Some(idx);
+                    break;
+                }
+                Redirect::Forwarded(fwd) => {
+                    if matches!(fwd, Fwd::BufferObj { .. }) {
+                        return Ok(variable);
+                    }
+                    forwarded = Some(fwd);
+                    break;
+                }
+            }
+        }
+        if self.symbol_constant_p(variable) {
+            return Err(self.xsignal1(Qsetting_constant, variable));
+        }
+        let idx = match blv {
+            Some(idx) => idx,
+            None => {
+                let init = match forwarded {
+                    Some(_) => self.heap.simple_fwd_value(sym),
+                    None => value,
+                };
+                let idx = self.heap.make_blv(sym, forwarded, init);
+                self.heap.symbol_mut(sym).redirect = Redirect::Localized(idx);
+                idx
+            }
+        };
+        self.heap.blv_mut(idx).local_if_set = true;
+        Ok(variable)
+    }
+
     /// C: `Flocal_variable_p` for VARIABLE in BUFFER (a live or killed
     /// buffer object, nil for the current one).
     pub fn local_variable_p(
@@ -244,9 +380,19 @@ impl Interp {
             match self.heap.symbol(sym).redirect {
                 Redirect::VarAlias(alias) => sym = alias,
                 Redirect::PlainVal => return Ok(false),
-                // C: SYMBOL_LOCALIZED — blv->where / local_var_alist
-                // (next slice: no localized variables exist yet).
-                Redirect::Localized => return Ok(false),
+                Redirect::Localized(idx) => {
+                    let blv = *self.heap.blv(idx);
+                    if blv.where_ == buf {
+                        // The binding is already loaded.
+                        return Ok(blv.found);
+                    }
+                    let alist = self
+                        .heap
+                        .buffer(buf)
+                        .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+                        .unwrap_or(Qnil);
+                    return Ok(!self.assq_no_quit(sym, alist).is_nil());
+                }
                 Redirect::Forwarded(Fwd::BufferObj { slot, .. }) => {
                     return Ok(slot.local_flag() == -1 || self.per_buffer_value_p(buf, slot));
                 }
@@ -289,9 +435,30 @@ impl Interp {
             match self.heap.symbol(sym).redirect {
                 Redirect::VarAlias(alias) => sym = alias,
                 Redirect::PlainVal => return Ok(self.heap.symbol(sym).value),
-                // C: look in local_var_alist (next slice) — fall back to
-                // the default value.
-                Redirect::Localized => return self.default_value_raw(sym),
+                Redirect::Localized(idx) => {
+                    // Look in local_var_alist.
+                    let alist = self
+                        .heap
+                        .buffer(buffer)
+                        .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+                        .unwrap_or(Qnil);
+                    let result = self.assq_no_quit(sym, alist);
+                    if !result.is_nil() {
+                        if self.heap.blv(idx).fwd.is_some() {
+                            // What binding is loaded right now? The value
+                            // of the currently loaded binding is not stored
+                            // in it, but rather in the realvalue slot. Store
+                            // that value into the binding it belongs to in
+                            // case that is the one we are about to use.
+                            let v = self.heap.simple_fwd_value(sym);
+                            self.heap.set_blv_value(idx, v);
+                        }
+                        // Now get the (perhaps updated) value out of the
+                        // binding.
+                        return Ok(self.heap.cdr(result));
+                    }
+                    return self.default_value_raw(sym);
+                }
                 Redirect::Forwarded(Fwd::BufferObj { slot, .. }) => {
                     return Ok(self.per_buffer_value(buffer, slot));
                 }
@@ -457,8 +624,81 @@ impl Interp {
                     self.heap.symbol_mut(sym).value = newval;
                     return Ok(());
                 }
-                Redirect::Localized => {
-                    unreachable!("buffer-local variables arrive with Phase 3")
+                Redirect::Localized(idx) => {
+                    let where_ = if where_.is_nil() {
+                        self.current_buffer
+                    } else {
+                        where_
+                    };
+                    let blv = *self.heap.blv(idx);
+                    // If the current buffer is not the buffer whose binding
+                    // is loaded, or if it's a Lisp_Buffer_Local_Value and
+                    // the default binding is loaded, the loaded binding may
+                    // be the wrong one.
+                    if blv.where_ != where_ || blv.valcell == blv.defcell {
+                        // The currently loaded binding is not necessarily
+                        // valid. We need to unload it, and choose a new
+                        // binding. Write out `realvalue' to the old loaded
+                        // binding.
+                        if blv.fwd.is_some() {
+                            let v = self.heap.simple_fwd_value(sym);
+                            self.heap.set_blv_value(idx, v);
+                        }
+                        // Find the new binding.
+                        let alist = self
+                            .heap
+                            .buffer(where_)
+                            .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+                            .unwrap_or(Qnil);
+                        let mut tem1 = self.assq_no_quit(sym, alist);
+                        {
+                            let b = self.heap.blv_mut(idx);
+                            b.where_ = where_;
+                            b.found = true;
+                        }
+                        if tem1.is_nil() {
+                            // This buffer still sees the default value. If
+                            // the variable is a Lisp_Some_Buffer_Local_Value,
+                            // or if this is `let' rather than `set', make
+                            // CURRENT-ALIST-ELEMENT point to itself,
+                            // indicating that we're seeing the default
+                            // value. Likewise if the variable has been
+                            // let-bound in the current buffer.
+                            if bindflag != Bind::Set
+                                || !blv.local_if_set
+                                || self.let_shadows_buffer_binding_p(sym)
+                            {
+                                self.heap.blv_mut(idx).found = false;
+                                tem1 = blv.defcell;
+                            } else {
+                                // If it's a local_if_set, being set not
+                                // bound, and we're not within a let that was
+                                // made for this buffer, create a new
+                                // buffer-local binding for the variable.
+                                let dv = self.heap.cdr(blv.defcell);
+                                tem1 = self.heap.cons(sym, dv);
+                                let new_alist = self.heap.cons(tem1, alist);
+                                if let Some(b) = self.heap.buffer_mut(where_) {
+                                    b.set_bvar(BufferSlot::LocalVarAlist, new_alist);
+                                }
+                            }
+                        }
+                        // Record which binding is now loaded.
+                        self.heap.blv_mut(idx).valcell = tem1;
+                    }
+                    // Store the new value in the cons cell.
+                    self.heap.set_blv_value(idx, newval);
+                    if let Some(fwd) = self.heap.blv(idx).fwd {
+                        if voide {
+                            // If storing void (making the symbol void),
+                            // forward only through buffer-local indicator,
+                            // not through Lisp_Objfwd, etc.
+                            self.heap.blv_mut(idx).fwd = None;
+                        } else {
+                            self.store_symval_forwarding(sym, fwd, newval, where_)?;
+                        }
+                    }
+                    return Ok(());
                 }
                 Redirect::Forwarded(fwd) => {
                     let buf = if self.heap.is_buffer(where_) {
@@ -504,7 +744,18 @@ impl Interp {
                     let defaults = self.heap.buffer_defaults();
                     return Ok(self.per_buffer_value(defaults, slot));
                 }
-                // C: SYMBOL_LOCALIZED → blv->defcell (next slice).
+                Redirect::Localized(idx) => {
+                    // If var is set up for a buffer that lacks a local value
+                    // for it, the current value is nominally the default
+                    // value. But the `realvalue' slot may be more up to
+                    // date, since ordinary setq stores just that slot. So
+                    // use that.
+                    let blv = *self.heap.blv(idx);
+                    if blv.fwd.is_some() && blv.valcell == blv.defcell {
+                        return Ok(self.heap.simple_fwd_value(sym));
+                    }
+                    return Ok(self.heap.cdr(blv.defcell));
+                }
                 _ => return self.find_symbol_value(sym),
             }
         }
@@ -581,7 +832,19 @@ impl Interp {
                 Redirect::PlainVal | Redirect::Forwarded(_) => {
                     return self.set_internal(symbol, value, Qnil, bindflag);
                 }
-                Redirect::Localized => unreachable!("buffer-local variables arrive with Phase 3"),
+                Redirect::Localized(idx) => {
+                    let blv = *self.heap.blv(idx);
+                    // Store new value into the DEFAULT-VALUE slot.
+                    self.heap.set_cdr(blv.defcell, value);
+                    // If the default binding is now loaded, set the
+                    // REALVALUE slot too.
+                    if let Some(fwd) = blv.fwd
+                        && blv.defcell == blv.valcell
+                    {
+                        self.store_symval_forwarding(sym, fwd, value, Qnil)?;
+                    }
+                    return Ok(());
+                }
             }
         }
     }
@@ -605,6 +868,17 @@ impl Interp {
         self.record_unwind_protect(restore_symbol_trapped_write, symbol);
         // Avoid recursion.
         self.heap.symbol_mut(symbol).trapped_write = TrappedWrite::Untrapped;
+        let mut where_ = where_;
+        if where_.is_nil()
+            && operation != Qset_default
+            && operation != Qmakunbound
+            && !self.current_buffer.is_nil()
+        {
+            let cb = self.current_buffer;
+            if f_local_variable_if_set_p(self, &[symbol, cb])? != Qnil {
+                where_ = cb;
+            }
+        }
         let operation = if operation == Qset_default {
             Qset
         } else {
@@ -1627,8 +1901,12 @@ fn f_local_variable_if_set_p(it: &mut Interp, a: &[LispObject]) -> EvalResult {
         match it.heap.symbol(sym).redirect {
             Redirect::VarAlias(alias) => sym = alias,
             Redirect::PlainVal => return Ok(Qnil),
-            // C: blv->local_if_set, else Flocal_variable_p (next slice).
-            Redirect::Localized => return f_local_variable_p(it, &[sym, buffer]),
+            Redirect::Localized(idx) => {
+                if it.heap.blv(idx).local_if_set {
+                    return Ok(Qt);
+                }
+                return f_local_variable_p(it, &[sym, buffer]);
+            }
             // All BUFFER_OBJFWD slots become local if they are set.
             Redirect::Forwarded(Fwd::BufferObj { .. }) => return Ok(Qt),
             Redirect::Forwarded(_) => return Ok(Qnil),
@@ -1647,7 +1925,7 @@ fn f_buffer_local_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
 /// entries (next slice) then the per-buffer slots.
 fn f_buffer_local_variables(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     let buf = it.decode_buffer(a[0])?;
-    let mut result = Qnil;
+    let mut result = it.buffer_lisp_local_variables(buf, false)?;
     // C: buffer_local_variables_1 over FOR_EACH_PER_BUFFER_OBJECT_AT,
     // which stops before `undo_list`; that one is added last.
     let mut slots: Vec<(BufferSlot, LispObject)> = BufferSlot::ALL
@@ -2017,9 +2295,184 @@ fn f_default_value(it: &mut Interp, a: &[LispObject]) -> EvalResult {
 fn f_set_default(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     it.set_default(a[0], a[1])
 }
+/// C: `Fvariable_binding_locus`.
 fn f_variable_binding_locus(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    it.check_symbol(a[0])?;
-    Ok(Qnil)
+    let variable = a[0];
+    it.check_symbol(variable)?;
+    // Make sure the current binding is actually swapped in.
+    it.find_symbol_value(variable)?;
+    let mut sym = variable;
+    loop {
+        match it.heap.symbol(sym).redirect {
+            Redirect::VarAlias(alias) => sym = alias,
+            Redirect::PlainVal => return Ok(Qnil),
+            Redirect::Forwarded(fwd) => {
+                if !matches!(fwd, Fwd::BufferObj { .. }) {
+                    return Ok(Qnil);
+                }
+                return Ok(if it.local_variable_p(variable, Qnil)? {
+                    it.current_buffer
+                } else {
+                    Qnil
+                });
+            }
+            Redirect::Localized(idx) => {
+                // For a local variable, record both the symbol and which
+                // buffer's or frame's value we are saving.
+                if it.local_variable_p(variable, Qnil)? {
+                    return Ok(it.current_buffer);
+                }
+                let blv = *it.heap.blv(idx);
+                return Ok(if blv.found { blv.where_ } else { Qnil });
+            }
+        }
+    }
+}
+
+/// C: `Fmake_variable_buffer_local`.
+fn f_make_variable_buffer_local(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    it.make_variable_buffer_local(a[0])
+}
+
+/// C: `Fmake_local_variable`.
+fn f_make_local_variable(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let variable = a[0];
+    it.check_symbol(variable)?;
+    let mut sym = variable;
+    let mut blv: Option<BlvIdx> = None;
+    let mut forwarded: Option<Fwd> = None;
+    let mut value = Qnil;
+    loop {
+        match it.heap.symbol(sym).redirect {
+            Redirect::VarAlias(alias) => sym = alias,
+            Redirect::PlainVal => {
+                value = it.heap.symbol(sym).value;
+                break;
+            }
+            Redirect::Localized(idx) => {
+                blv = Some(idx);
+                break;
+            }
+            Redirect::Forwarded(fwd) => {
+                forwarded = Some(fwd);
+                break;
+            }
+        }
+    }
+    if it.heap.symbol(sym).trapped_write == TrappedWrite::NoWrite {
+        return Err(it.xsignal1(Qsetting_constant, variable));
+    }
+    let idx = match blv {
+        Some(idx) => idx,
+        None => {
+            if let Some(Fwd::BufferObj { slot, .. }) = forwarded {
+                let cb = it.current_buffer;
+                if slot.local_flag() > 0 {
+                    // If idx < 0, it's always buffer local, like `mode-name`.
+                    it.set_per_buffer_value_p(cb, slot, true);
+                }
+                return Ok(variable);
+            }
+            let init = match forwarded {
+                Some(_) => it.heap.simple_fwd_value(sym),
+                None => value,
+            };
+            let idx = it.heap.make_blv(sym, forwarded, init);
+            it.heap.symbol_mut(sym).redirect = Redirect::Localized(idx);
+            idx
+        }
+    };
+    // Make sure this buffer has its own value of symbol.
+    let variable = sym; // Update in case of aliasing.
+    let cb = it.current_buffer;
+    let alist = it
+        .heap
+        .buffer(cb)
+        .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+        .unwrap_or(Qnil);
+    let tem = it.assq_no_quit(variable, alist);
+    if tem.is_nil() {
+        if it.let_shadows_buffer_binding_p(sym) {
+            let fmt = it
+                .heap
+                .make_string("Making %s buffer-local while locally let-bound!");
+            let name = it.heap.symbol(variable).name;
+            let message = it.heap.intern("message");
+            it.call2(message, fmt, name)?;
+        }
+        let blv = *it.heap.blv(idx);
+        if it.heap.is_buffer(blv.where_) && blv.where_ == cb {
+            // Make sure the current value is permanently recorded, if it's
+            // the default value.
+            it.heap.swap_in_global_binding(sym);
+        }
+        let dv = it.heap.cdr(it.heap.blv(idx).defcell);
+        let cell = it.heap.cons(variable, dv);
+        let new_alist = it.heap.cons(cell, alist);
+        if let Some(b) = it.heap.buffer_mut(cb) {
+            b.set_bvar(BufferSlot::LocalVarAlist, new_alist);
+        }
+        // If the symbol forwards into a C variable, then load the binding
+        // for this buffer now, to preserve the invariant that forwarded
+        // variables must always hold the value corresponding to the current
+        // buffer (they are swapped eagerly). See bug#34318.
+        if it.heap.blv(idx).fwd.is_some() {
+            it.swap_in_symval_forwarding(sym, idx);
+        }
+    }
+    Ok(variable)
+}
+
+/// C: `Fkill_local_variable`.
+fn f_kill_local_variable(it: &mut Interp, a: &[LispObject]) -> EvalResult {
+    let variable = a[0];
+    it.check_symbol(variable)?;
+    let mut sym = variable;
+    let idx = loop {
+        match it.heap.symbol(sym).redirect {
+            Redirect::VarAlias(alias) => sym = alias,
+            Redirect::PlainVal => return Ok(variable),
+            Redirect::Forwarded(fwd) => {
+                if let Fwd::BufferObj { slot, .. } = fwd
+                    && slot.local_flag() > 0
+                {
+                    let cb = it.current_buffer;
+                    it.set_per_buffer_value_p(cb, slot, false);
+                    let defaults = it.heap.buffer_defaults();
+                    let dv = it.per_buffer_value(defaults, slot);
+                    it.set_per_buffer_value(cb, slot, dv);
+                }
+                return Ok(variable);
+            }
+            Redirect::Localized(idx) => break idx,
+        }
+    };
+    if it.heap.symbol(sym).trapped_write == TrappedWrite::Trapped {
+        let cb = it.current_buffer;
+        it.notify_variable_watchers(variable, Qnil, Qmakunbound, cb)?;
+    }
+    // Get rid of this buffer's alist element, if any.
+    let variable = sym; // Propagate variable indirection.
+    let cb = it.current_buffer;
+    let alist = it
+        .heap
+        .buffer(cb)
+        .map(|b| b.bvar(BufferSlot::LocalVarAlist))
+        .unwrap_or(Qnil);
+    let tem = it.assq_no_quit(variable, alist);
+    if !tem.is_nil() {
+        let new_alist = it.fdelq(tem, alist)?;
+        if let Some(b) = it.heap.buffer_mut(cb) {
+            b.set_bvar(BufferSlot::LocalVarAlist, new_alist);
+        }
+    }
+    // If the symbol is set up with the current buffer's binding loaded,
+    // recompute its value. We have to do it now, or else forwarded objects
+    // won't work right.
+    if it.heap.blv(idx).where_ == cb {
+        it.heap.swap_in_global_binding(sym);
+    }
+    Ok(variable)
 }
 fn f_indirect_function(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     Ok(it.indirect_function(a[0]))
@@ -2406,6 +2859,14 @@ pub fn syms_of_data(it: &mut Interp) {
     it.defsubr("bare-symbol", 1, 1, f_bare_symbol);
     it.defsubr("remove-pos-from-symbol", 1, 1, f_remove_pos_from_symbol);
     it.defsubr("makunbound", 1, 1, f_makunbound);
+    it.defsubr(
+        "make-variable-buffer-local",
+        1,
+        1,
+        f_make_variable_buffer_local,
+    );
+    it.defsubr("make-local-variable", 1, 1, f_make_local_variable);
+    it.defsubr("kill-local-variable", 1, 1, f_kill_local_variable);
     it.defsubr("fmakunbound", 1, 1, f_fmakunbound);
     it.defsubr("boundp", 1, 1, f_boundp);
     it.defsubr("fboundp", 1, 1, f_fboundp);

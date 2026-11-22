@@ -616,7 +616,7 @@ impl Interp {
                     });
                     break;
                 }
-                Redirect::Localized | Redirect::Forwarded(_) => {
+                Redirect::Localized(_) | Redirect::Forwarded(_) => {
                     let old_value = self.find_symbol_value(symbol)?;
                     let where_ = self.current_buffer;
                     let kind = match self.heap.symbol(symbol).redirect {
@@ -633,9 +633,17 @@ impl Interp {
                                 LetKind::Default(where_)
                             }
                         }
-                        // C: SYMBOL_LOCALIZED → LET_LOCAL / LET_DEFAULT by
-                        // blv_found (next slice); other forwarded
-                        // variables get a plain SPECPDL_LET.
+                        // C: SYMBOL_LOCALIZED → LET_LOCAL, or LET_DEFAULT
+                        // when the current buffer has no binding
+                        // (find_symbol_value just loaded it).
+                        Redirect::Localized(idx) => {
+                            if self.heap.blv(idx).found {
+                                LetKind::Local(where_)
+                            } else {
+                                LetKind::Default(where_)
+                            }
+                        }
+                        // Other forwarded variables get a plain SPECPDL_LET.
                         _ => LetKind::Plain,
                     };
                     self.specpdl.push(SpecBinding::Let {
@@ -1010,7 +1018,7 @@ impl Interp {
                     self.error_fmt("Cannot make a built-in variable an alias: %s", &[&name])
                 );
             }
-            Redirect::Localized => {
+            Redirect::Localized(_) => {
                 let name = self.heap.symbol_name(new_alias).to_string();
                 return Err(self.error_fmt(
                     "Don't know how to make a buffer-local variable an alias: %s",
@@ -2234,6 +2242,9 @@ pub fn syms_of_eval(it: &mut Interp) {
     it.defvar_lisp(Qmacroexp__dynvars, Qnil);
     // lexical-binding (DEFVAR_LISP in lread.c).
     it.defvar_lisp(Qlexical_binding, Qnil);
+    // C: Fmake_variable_buffer_local (Qlexical_binding) in syms_of_lread.
+    it.make_variable_buffer_local(Qlexical_binding)
+        .expect("make lexical-binding buffer-local");
 
     it.defspecial("or", 0, f_or);
     it.defspecial("and", 0, f_and);

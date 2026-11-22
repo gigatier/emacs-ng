@@ -2,8 +2,8 @@
 
 ## Current status
 
-**Phase 3 (buffers and text) — in progress; first slice green
-(2026-11-21). Phase 2 milestone reached.** `crates/eval` evaluates
+**Phase 3 (buffers and text) — in progress; buffers and buffer-local
+variables slices green (2026-11-22). Phase 2 milestone reached.** `crates/eval` evaluates
 Elisp: `eval_sub`, funcall/apply, interpreted closures, dynamic +
 lexical binding, the specpdl, catch/throw, condition-case,
 handler-bind, signals with C's handler search, all of eval.c's special
@@ -18,43 +18,47 @@ editfns.c and `find_newline`: gap-buffer text with byte/char duality,
 markers with insertion types and adjustment, undo recording, the change
 hooks, narrowing (incl. labeled restrictions), excursions, and
 `DEFVAR_PER_BUFFER` variables (`buffer-undo-list`, `fill-column`, ...)
-with C's `let` semantics (`SPECPDL_LET_LOCAL`/`LET_DEFAULT`). The
+and `SYMBOL_LOCALIZED` variables (`make-variable-buffer-local`,
+`make-local-variable`, `kill-local-variable`, `kill-all-local-variables`,
+the binding swap on `set-buffer`) with C's `let` semantics
+(`SPECPDL_LET_LOCAL`/`LET_DEFAULT`); `prin1-to-string` prints inside the
+hidden `" prin1"` buffer as C does. The
 object representation (`Vectorlike::Buffer`/`Marker`, GC marking,
 `unchain_dead_markers`) is in lisp-core; the binary and golden harness
 moved to `crates/remacs`, whose `--golden` driver now mirrors
 `driver.el` exactly: the file sits in a `" *temp*"` buffer that stays
 current and `read` advances point in it. The golden corpus
-(`tests/golden/*.el`, 14 files, 1732 forms incl. error cases) is
+(`tests/golden/*.el`, 15 files, 1802 forms incl. error cases) is
 **byte-identical** to the 30.2 oracle, also under GC stress
 (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
 reached (Phase 1: 106/106 corpus files byte-identical).
-Size check (2026-11-21, after the buffers slice): 29.1K lines of Rust
-(lisp-core 7.0K, reader 3.2K, eval 13.8K, buffer 4.6K, remacs 0.3K,
+Size check (2026-11-22, after the buffer-locals slice): 29.9K lines of
+Rust (lisp-core 7.2K, reader 3.2K, eval 14.3K, buffer 4.7K, remacs 0.3K,
 test-oracle 0.2K; `find crates -name '*.rs' | xargs cat | wc -l`)
 against the 57.2K lines of C in scope for Phases 0–3 so far (lisp.h,
 alloc.c, lread.c, print.c, eval.c, data.c, fns.c, floatfns.c, bignum.c,
 buffer.c, buffer.h, insdel.c, marker.c, undo.c, editfns.c); the whole C
-core is 559K lines. DEFUN coverage by C file (429 subrs defined;
-counted by name against the C `DEFUN`s): eval.c 50/50, data.c 111/120,
+core is 559K lines. DEFUN coverage by C file (433 subrs defined;
+counted by name against the C `DEFUN`s): eval.c 50/50, data.c 114/120
+(the six left are native-comp, symbols-with-position and user-ptr),
 fns.c 98/107, floatfns.c 25/25, alloc.c 18/22, print.c 9/11,
-lread.c 12/20, character.c 7/10, editfns.c 60/80, buffer.c 29/53,
+lread.c 12/20, character.c 7/10, editfns.c 60/80, buffer.c 30/53,
 marker.c 7/7, insdel.c 1/1, undo.c 1/1, doc.c 1/6 — every gap is listed
 under "Deferred" below with its reason.
 **Bootstrap probe:** `byte-run.el` and `backquote.el` load, so `defun`
 and `defmacro` work. `subr.el` stops on keymap construction
 (`make-keymap`, `make-sparse-keymap`, `define-key`,
-`set-keymap-parent`, `use-global-map`, `current-global-map`),
-`make-variable-buffer-local`, and the variables `system-type`,
-`emacs-version`, `minibuffer-local-map` — nothing else in its load path
-is missing (measured by stubbing those and reloading).
-Next Phase 3 slice: `SYMBOL_LOCALIZED` buffer-local variables
-(`make-variable-buffer-local`, `make-local-variable`,
-`kill-local-variable`, `kill-all-local-variables`, the
-`local_var_alist` swap in `set_buffer_internal_2`), then char-tables
-(chartab.c, so case/syntax/display tables and `char-width-table` can
-exist), then intervals/text properties on buffer text and overlays;
-with a minimal keymap-construction subset of keymap.c that is what
-`subr.el` needs.
+`set-keymap-parent`, `use-global-map`, `current-global-map`) and the
+variables `system-type`, `emacs-version`, `minibuffer-local-map` —
+nothing else in its load path is missing (measured by stubbing those and
+reloading).
+**Next (in order):** the Rust-idiom tasks listed under "Rust idiom
+tasks" below (scoped root/specpdl guards, the typed primitive macro,
+`Option` for nil-sentinel fields, marker-loop clones, position
+newtypes); then char-tables (chartab.c, so case/syntax/display tables
+and `char-width-table` can exist), intervals/text properties on buffer
+text, overlays, and a minimal keymap-construction subset of keymap.c —
+what `subr.el` needs.
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
   gitignored).
@@ -754,10 +758,35 @@ doublings, interleaved uninterns):
       `type-of`/`cl-type-of` → `buffer`/`marker`, `value<` on buffers
       (by name) and markers, the `run-hooks` variable, `mark-inactive`
       error.
+### Buffer-local variables (data.c `SYMBOL_LOCALIZED`, buffer.c)
+- [x] `struct Lisp_Buffer_Local_Value` as `lisp_core::Blv`
+      (`Redirect::Localized(BlvIdx)`), `make_blv`,
+      `swap_in_symval_forwarding`, `swap_in_global_binding` (also run by
+      the GC for a killed `where`, as `mark_localized_symbol` does), the
+      localized branches of `find_symbol_value`, `boundp`, `set_internal`
+      (incl. local-if-set binding creation and `let_shadows_buffer_
+      binding_p`), `default_value`, `set_default_internal`,
+      `local-variable-p`, `local-variable-if-set-p`, `buffer-local-value`,
+      `buffer-local-variables` (`buffer_lisp_local_variables` + per-buffer
+      slots in C's order), `variable-binding-locus`,
+      `make-variable-buffer-local`, `make-local-variable`,
+      `kill-local-variable`, `kill-all-local-variables` with the full
+      `reset_buffer_local_variables` (`permanent-local`,
+      `permanent-local-hook` incl. C's unconditional `Fnreverse`),
+      `specbind`'s `LET_LOCAL`/`LET_DEFAULT` choice via `blv_found`, the
+      forwarded-binding swap in `set_buffer_internal_2`, the watcher
+      `where` defaulting of `notify_variable_watchers`; `case-fold-search`
+      (buffer.c), `deactivate-mark` (keyboard.c) and `lexical-binding`
+      (lread.c) made buffer-local at startup as in C.
+- [x] `Vprin1_to_string_buffer`: `prin1-to-string`, `format`'s `%s`/`%S`
+      and the error-message printers run with `" prin1"` current
+      (`Interp::with_prin1_buffer`), so a buffer's local print settings
+      do not leak into them — pinned by `locals.el`.
 
 ### Differential coverage
-- `tests/golden/buffers.el` (128 forms) and `insdel.el` (108 forms):
-  byte-identical, also under `REMACS_GC_STRESS=1`. Corpus rules for
+- `tests/golden/buffers.el` (128 forms), `insdel.el` (108 forms) and
+  `locals.el` (76 forms): byte-identical, also under
+  `REMACS_GC_STRESS=1`. Corpus rules for
   buffers (also in `tests/golden/README.md`): every form restores the
   current buffer (the driver reads the next form from it); buffers named
   with a leading space have undo disabled; Lisp-defined hooks and
@@ -768,12 +797,28 @@ doublings, interleaved uninterns):
   without a `save-current-buffer` (GNU Emacs falls back to
   `*Messages*`, which does not exist here).
 
+### Rust idiom tasks (scheduled next, from the 2026-11-22 review)
+The port is memory-safe (zero `unsafe`), uses exhaustive enums for every
+C tag switch and `Result` for every non-local exit, but still leaves
+some runtime invariants to convention. Each item below is a task:
+- [ ] Scoped guards for GC roots and the specpdl (`with_roots`,
+      `with_unwind`): both bugs found while porting buffers were an early
+      `?` leaving an unwind entry behind and a local held across a Lisp
+      call without a root. Convert every manual `push_root`/`pop_root` and
+      `specpdl_index`/`unbind_to` site outside the evaluator core.
+- [ ] A typed primitive macro (`defsubr!`): named `LispObject`
+      parameters instead of `a[0]`/`a[1]`, arity checked against the
+      parameter list at compile time, declarative registration tables.
+      Argument type checks stay explicit in the body, in C's order, so
+      error precedence is unchanged.
+- [ ] `Option<LispObject>` instead of a nil sentinel for `Marker.buffer`,
+      `Blv.where_`, `Buffer.base_buffer`.
+- [ ] Marker adjustment loops without cloning the marker vector on every
+      insertion and deletion.
+- [ ] `CharPos`/`BytePos` newtypes for buffer positions instead of
+      `usize` with `as i64` deltas.
+
 ### Deferred within Phase 3 (next slices)
-- `SYMBOL_LOCALIZED` buffer-locals: `make-variable-buffer-local
-  make-local-variable kill-local-variable kill-all-local-variables`, the
-  `local_var_alist` walk of `reset_buffer_local_variables` and of
-  `buffer-local-variables`, the binding swap in `set_buffer_internal_2`,
-  `LET_LOCAL`/`LET_DEFAULT` for localized symbols.
 - Text properties on buffer text (intervals.c: `offset_intervals`,
   `graft_intervals_into_buffer`, `verify_interval_modification`,
   `report_interval_modification`, `copy_intervals_to_string`; the
@@ -802,10 +847,11 @@ doublings, interleaved uninterns):
 - `other-buffer`/`kill-buffer` of the current buffer: no frames, so the
   fallback is the first non-hidden live buffer, else
   `get-scratch-buffer-create` (Lisp); GNU Emacs -Q has `*Messages*`.
-- Lisp-level state GNU Emacs has from preloaded files (`deactivate-mark`
-  made buffer-local by simple.el, `undo-outer-limit` reset to nil,
-  `fundamental-mode`, `kill-buffer-hook`) is absent until those files
-  load; the corpus avoids depending on it.
+- Lisp-level state GNU Emacs has from preloaded files (`undo-outer-limit`
+  reset to nil, `setq-default` (a subr.el macro since Emacs 29),
+  `fundamental-mode`, `kill-buffer-hook`, `default-directory`
+  abbreviated with `~` by startup.el) is absent until those files load;
+  the corpus avoids depending on it.
 - `read` from a unibyte buffer decodes byte sequences that happen to be
   valid UTF-8 as characters (C reads raw bytes).
 

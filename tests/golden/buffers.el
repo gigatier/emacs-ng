@@ -96,8 +96,7 @@ enable-multibyte-characters
 (condition-case e (setq vertical-scroll-bar 'middle) (error e))
 (condition-case e (setq enable-multibyte-characters nil) (error e))
 (save-current-buffer (set-buffer "b1") (list (setq scroll-up-aggressively 0.5) scroll-up-aggressively (setq scroll-up-aggressively nil) (setq vertical-scroll-bar 'left) (setq overwrite-mode 'overwrite-mode-binary) (setq major-mode 'text-mode) major-mode (local-variable-p 'major-mode)))
-;; simple.el makes `deactivate-mark' buffer-local in GNU Emacs; it is not loaded here.
-(save-current-buffer (set-buffer "b1") (delq 'deactivate-mark (mapcar #'car (buffer-local-variables))))
+(save-current-buffer (set-buffer "b1") (mapcar #'car (buffer-local-variables)))
 (let ((vars (buffer-local-variables (get-buffer " hidden1")))) (list (assq 'buffer-undo-list vars) (assq 'enable-multibyte-characters vars) (assq 'fill-column vars) (assq 'buffer-read-only vars)))
 (condition-case e (buffer-local-value 'fill-column 'x) (error e))
 (condition-case e (buffer-local-value 'no-such-variable (current-buffer)) (error e))

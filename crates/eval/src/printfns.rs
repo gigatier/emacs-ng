@@ -70,32 +70,42 @@ impl Interp {
 
     /// C: `Fprin1`.
     pub fn prin1(&mut self, object: LispObject, printcharfun: LispObject) -> EvalResult {
-        let flags = self.print_flags();
-        let bytes = prin1_to_bytes(&self.heap, object, &flags);
+        let bytes = self.with_prin1_buffer(|it| {
+            let flags = it.print_flags();
+            prin1_to_bytes(&it.heap, object, &flags)
+        });
         self.write_to_stream(printcharfun, &bytes)?;
         Ok(object)
     }
 
     /// C: `Fprinc`.
     pub fn princ(&mut self, object: LispObject, printcharfun: LispObject) -> EvalResult {
-        let flags = self.print_flags();
-        let bytes = princ_to_bytes(&self.heap, object, &flags);
+        let bytes = self.with_prin1_buffer(|it| {
+            let flags = it.print_flags();
+            princ_to_bytes(&it.heap, object, &flags)
+        });
         self.write_to_stream(printcharfun, &bytes)?;
         Ok(object)
     }
 
     /// C: `Fprin1_to_string` as a Rust string (lossy for raw bytes); for
     /// error messages built in Rust.
-    pub fn prin1_to_string_lossy(&self, object: LispObject) -> String {
-        let flags = self.print_flags();
-        String::from_utf8_lossy(&prin1_to_bytes(&self.heap, object, &flags)).into_owned()
+    pub fn prin1_to_string_lossy(&mut self, object: LispObject) -> String {
+        let bytes = self.with_prin1_buffer(|it| {
+            let flags = it.print_flags();
+            prin1_to_bytes(&it.heap, object, &flags)
+        });
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// C: `Fprin1_to_string (obj, Qt, Qnil)` — princ-style — as a Rust
     /// string.
-    pub fn princ_to_string_lossy(&self, object: LispObject) -> String {
-        let flags = self.print_flags();
-        String::from_utf8_lossy(&princ_to_bytes(&self.heap, object, &flags)).into_owned()
+    pub fn princ_to_string_lossy(&mut self, object: LispObject) -> String {
+        let bytes = self.with_prin1_buffer(|it| {
+            let flags = it.print_flags();
+            princ_to_bytes(&it.heap, object, &flags)
+        });
+        String::from_utf8_lossy(&bytes).into_owned()
     }
 
     /// C: `print_error_message`, src/print.c — append the human-readable
@@ -216,13 +226,17 @@ fn f_terpri(it: &mut Interp, a: &[LispObject]) -> EvalResult {
     it.write_to_stream(a[0], b"\n")?;
     Ok(Qt)
 }
+/// C: `Fprin1_to_string` — prints with `Vprin1_to_string_buffer` current.
 fn f_prin1_to_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {
-    let flags = it.print_flags();
-    let bytes = if a[1].is_nil() {
-        prin1_to_bytes(&it.heap, a[0], &flags)
-    } else {
-        princ_to_bytes(&it.heap, a[0], &flags)
-    };
+    let (object, noescape) = (a[0], a[1]);
+    let bytes = it.with_prin1_buffer(|it| {
+        let flags = it.print_flags();
+        if noescape.is_nil() {
+            prin1_to_bytes(&it.heap, object, &flags)
+        } else {
+            princ_to_bytes(&it.heap, object, &flags)
+        }
+    });
     Ok(it.make_string_from_internal(&bytes))
 }
 fn f_error_message_string(it: &mut Interp, a: &[LispObject]) -> EvalResult {

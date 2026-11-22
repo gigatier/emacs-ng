@@ -28,8 +28,8 @@ use crate::obarray::{INITIAL_OBARRAY_BITS, OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BIT
 use crate::object::{LispObject, LispType, MOST_NEGATIVE_FIXNUM, MOST_POSITIVE_FIXNUM, SymbolIdx};
 use crate::string::LispString;
 use crate::symbol::{
-    BUILTIN_SYMBOL_NAMES, Interned, N_BUILTIN_SYMBOLS, Qnil, Qt, Qunbound, Redirect, Symbol,
-    TrappedWrite,
+    BUILTIN_SYMBOL_NAMES, Blv, BlvIdx, Fwd, Interned, N_BUILTIN_SYMBOLS, Qnil, Qt, Qunbound,
+    Redirect, Symbol, TrappedWrite,
 };
 use crate::vector::{Subr, Vectorlike};
 
@@ -98,6 +98,9 @@ pub struct Heap {
     /// C: `buffer_defaults`, src/buffer.c — a static `struct buffer` in
     /// C; a rooted buffer object here. Nil until `init_buffer_once`.
     pub(crate) buffer_defaults: LispObject,
+    /// C: the `xmalloc`'d `struct Lisp_Buffer_Local_Value`s (never freed
+    /// in C either); indexed by `BlvIdx`.
+    pub(crate) blvs: Vec<Blv>,
     /// C: `consing_until_gc`, src/alloc.c. Goes negative once enough bytes
     /// have been allocated that a safepoint should collect. Byte counts
     /// are close to but not exactly C's (allocator mechanics differ).
@@ -134,6 +137,7 @@ impl Heap {
             initial_obarray: LispObject::NIL,
             buffer_alist: LispObject::NIL,
             buffer_defaults: LispObject::NIL,
+            blvs: Vec::new(),
             roots: Vec::new(),
             consing_until_gc: GC_DEFAULT_THRESHOLD,
             gc_cons_threshold: GC_DEFAULT_THRESHOLD,
@@ -1118,8 +1122,23 @@ impl Heap {
                         match redirect {
                             // C: SYMBOL_PLAINVAL case (Forwarded variables
                             // keep their value here too; see `Fwd`).
-                            Redirect::PlainVal | Redirect::Forwarded(_) | Redirect::Localized => {
+                            Redirect::PlainVal | Redirect::Forwarded(_) => {
                                 worklist.push(value);
+                            }
+                            // C: mark_localized_symbol — if the value is
+                            // set up for a killed buffer restore its global
+                            // binding; then mark where, valcell, defcell.
+                            Redirect::Localized(idx) => {
+                                let where_ = self.blvs[idx.0 as usize].where_;
+                                if self.buffer(where_).is_some_and(|b| !b.is_live()) {
+                                    let sym = LispObject::from_symbol_index(sidx);
+                                    self.swap_in_global_binding(sym);
+                                }
+                                let blv = self.blvs[idx.0 as usize];
+                                worklist.push(value);
+                                worklist.push(blv.where_);
+                                worklist.push(blv.valcell);
+                                worklist.push(blv.defcell);
                             }
                             // C: SYMBOL_VARALIAS marks the alias symbol.
                             Redirect::VarAlias(alias) => {
@@ -1215,6 +1234,87 @@ impl Heap {
                 }
             }
         }
+    }
+
+    /// C: `make_blv`, src/data.c — a buffer-local-value record for SYMBOL
+    /// whose default is VALUE (the forwarded value when FWD is given).
+    pub fn make_blv(&mut self, symbol: LispObject, fwd: Option<Fwd>, value: LispObject) -> BlvIdx {
+        let tem = self.cons(symbol, value);
+        self.blvs.push(Blv {
+            local_if_set: false,
+            found: false,
+            fwd,
+            where_: LispObject::NIL,
+            defcell: tem,
+            valcell: tem,
+        });
+        BlvIdx((self.blvs.len() - 1) as u32)
+    }
+
+    /// C: `SYMBOL_BLV`.
+    pub fn blv(&self, idx: BlvIdx) -> &Blv {
+        &self.blvs[idx.0 as usize]
+    }
+
+    pub fn blv_mut(&mut self, idx: BlvIdx) -> &mut Blv {
+        &mut self.blvs[idx.0 as usize]
+    }
+
+    /// C: `blv_value` — the loaded binding's value, `XCDR (valcell)`.
+    pub fn blv_value(&self, idx: BlvIdx) -> LispObject {
+        self.cdr(self.blvs[idx.0 as usize].valcell)
+    }
+
+    /// C: `set_blv_value`.
+    pub fn set_blv_value(&mut self, idx: BlvIdx, value: LispObject) {
+        let cell = self.blvs[idx.0 as usize].valcell;
+        self.set_cdr(cell, value);
+    }
+
+    /// C: `do_symval_forwarding` for the forwarding kinds a blv can carry
+    /// (`Lisp_Fwd_Int`/`Bool`/`Obj`): the value cell of the symbol.
+    pub fn simple_fwd_value(&self, sym: LispObject) -> LispObject {
+        self.symbol(sym).value
+    }
+
+    /// C: `store_symval_forwarding` for the same kinds, with a value known
+    /// to be of the right type (it was checked when first stored).
+    pub fn store_simple_fwd(&mut self, sym: LispObject, fwd: Fwd, value: LispObject) {
+        let stored = match fwd {
+            Fwd::Bool => {
+                if value.is_nil() {
+                    LispObject::NIL
+                } else {
+                    crate::symbol::Qt
+                }
+            }
+            _ => value,
+        };
+        self.symbol_mut(sym).value = stored;
+    }
+
+    /// C: `swap_in_global_binding`, src/data.c — unload the loaded binding
+    /// of localized SYMBOL and select its default binding.
+    pub fn swap_in_global_binding(&mut self, sym: LispObject) {
+        let Redirect::Localized(idx) = self.symbol(sym).redirect else {
+            return;
+        };
+        let blv = self.blvs[idx.0 as usize];
+        // Unload the previously loaded binding.
+        if blv.fwd.is_some() {
+            let v = self.simple_fwd_value(sym);
+            self.set_blv_value(idx, v);
+        }
+        // Select the global binding in the symbol.
+        self.blvs[idx.0 as usize].valcell = blv.defcell;
+        if let Some(fwd) = blv.fwd {
+            let v = self.cdr(blv.defcell);
+            self.store_simple_fwd(sym, fwd, v);
+        }
+        // Indicate that the global binding is set up now.
+        let b = &mut self.blvs[idx.0 as usize];
+        b.where_ = LispObject::NIL;
+        b.found = false;
     }
 
     /// C: `unchain_dead_markers`, src/alloc.c — drop the markers that did

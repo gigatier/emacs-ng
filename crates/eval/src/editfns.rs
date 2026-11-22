@@ -283,12 +283,16 @@ impl Interp {
                         || (conversion == b's' && !arg.is_string() && !arg.is_symbol())
                     {
                         if arg == args[n_idx] {
-                            let flags = self.print_flags();
-                            let bytes = if conversion == b'S' {
-                                reader::prin1_to_bytes(&self.heap, arg, &flags)
-                            } else {
-                                reader::princ_to_bytes(&self.heap, arg, &flags)
-                            };
+                            // C: Fprin1_to_string — prints with the " prin1"
+                            // buffer current.
+                            let bytes = self.with_prin1_buffer(|it| {
+                                let flags = it.print_flags();
+                                if conversion == b'S' {
+                                    reader::prin1_to_bytes(&it.heap, arg, &flags)
+                                } else {
+                                    reader::princ_to_bytes(&it.heap, arg, &flags)
+                                }
+                            });
                             arg = self.make_string_from_internal(&bytes);
                             specs[spec_idx].argument = arg;
                             if self.heap.string(arg).is_multibyte() && !multibyte {
