@@ -7,6 +7,7 @@
 
 use crate::boolvector::BoolVector;
 use crate::buffer::Buffer;
+use crate::chartab::{CharTable, SubCharTable};
 use crate::hashtable::HashTable;
 use crate::marker::Marker;
 use crate::obarray::Obarray;
@@ -66,6 +67,10 @@ pub enum Vectorlike {
     Buffer(Box<Buffer>),
     /// C: `PVEC_MARKER` (`struct Lisp_Marker`, src/lisp.h).
     Marker(Marker),
+    /// C: `PVEC_CHAR_TABLE` (`struct Lisp_Char_Table`, src/lisp.h).
+    CharTable(Box<CharTable>),
+    /// C: `PVEC_SUB_CHAR_TABLE` (`struct Lisp_Sub_Char_Table`, src/lisp.h).
+    SubCharTable(SubCharTable),
 }
 
 impl Default for Vectorlike {
@@ -77,7 +82,9 @@ impl Default for Vectorlike {
 impl Vectorlike {
     /// The Lisp-visible slots of a vector, closure or record (C: `AREF`
     /// works on all three; `PVSIZE` is their size). `None` for the
-    /// pseudovectors whose contents are not Lisp-indexable.
+    /// pseudovectors whose contents are not Lisp-indexable — including
+    /// char-tables, which `aref` indexes by character (see
+    /// `Heap::vector_view_len` for the raw slot view).
     pub fn slots(&self) -> Option<&[LispObject]> {
         match self {
             Vectorlike::Normal(v) | Vectorlike::Closure(v) | Vectorlike::Record(v) => Some(v),
@@ -87,7 +94,9 @@ impl Vectorlike {
             | Vectorlike::HashTable(_)
             | Vectorlike::BoolVector(_)
             | Vectorlike::Buffer(_)
-            | Vectorlike::Marker(_) => None,
+            | Vectorlike::Marker(_)
+            | Vectorlike::CharTable(_)
+            | Vectorlike::SubCharTable(_) => None,
         }
     }
 
@@ -100,7 +109,9 @@ impl Vectorlike {
             | Vectorlike::HashTable(_)
             | Vectorlike::BoolVector(_)
             | Vectorlike::Buffer(_)
-            | Vectorlike::Marker(_) => None,
+            | Vectorlike::Marker(_)
+            | Vectorlike::CharTable(_)
+            | Vectorlike::SubCharTable(_) => None,
         }
     }
 }

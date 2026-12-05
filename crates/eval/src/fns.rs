@@ -41,6 +41,8 @@ impl Interp {
             0
         } else if let Some(bv) = self.heap.bool_vector(sequence) {
             bv.size
+        } else if self.heap.is_char_table(sequence) {
+            lisp_core::character::MAX_CHAR as usize
         } else if let Some(n) = self.heap.pvsize(sequence) {
             n
         } else {
@@ -558,6 +560,10 @@ impl Interp {
             }
             return Ok(self.heap.make_specified_string(&out, nchars, multibyte));
         }
+        // C: `else if (CONSP (seq)) ... else wrong_type_argument (Qsequencep, seq)`.
+        if !seq.is_nil() && !seq.is_cons() {
+            return Err(self.wrong_type_argument(Qsequencep, seq));
+        }
         let mut seq = seq;
         let mut prev = Qnil;
         let mut it = TailIter::new(seq);
@@ -932,6 +938,9 @@ impl Interp {
             let slots: Vec<LispObject> = (0..n).map(|i| self.heap.vector_ref(arg, i)).collect();
             return Ok(self.heap.make_record(slots));
         }
+        if self.heap.is_char_table(arg) {
+            return Ok(self.heap.copy_char_table(arg));
+        }
         if let Some(bv) = self.heap.bool_vector(arg) {
             let copy = bv.clone();
             return Ok(self.heap.make_bool_vector(copy));
@@ -957,6 +966,9 @@ impl Interp {
         collect: bool,
     ) -> Result<Vec<LispObject>, Unwind> {
         let leni = self.flength(seq)?.xfixnum() as usize;
+        if self.heap.is_char_table(seq) {
+            return Err(self.wrong_type_argument(Qlistp, seq));
+        }
         self.with_root_scope(|it| -> Result<Vec<LispObject>, Unwind> {
             let mut vals = Vec::with_capacity(if collect { leni } else { 0 });
             if it.heap.pvsize(seq).is_some() {
@@ -1907,6 +1919,15 @@ crate::defsubr! {
             for i in 0..n {
                 it.heap.vector_set(array, i, item);
             }
+            return Ok(array);
+        }
+        if let Some(t) = it.heap.char_table_mut(array) {
+            // C: the 64 top-level contents and the default; the `ascii`
+            // cache and the extra slots are left alone.
+            for slot in t.contents.iter_mut() {
+                *slot = item;
+            }
+            t.defalt = item;
             return Ok(array);
         }
         if array.is_string() {

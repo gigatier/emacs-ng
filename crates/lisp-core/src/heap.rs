@@ -22,6 +22,7 @@
 //! state (specpdl, eval frames) will join the root set when it exists.
 
 use crate::arena::Arena;
+use crate::chartab::SUB_CHAR_TABLE_OFFSET;
 use crate::cons::Cons;
 use crate::hashtable::Weakness;
 use crate::obarray::{INITIAL_OBARRAY_BITS, OBARRAY_DEFAULT_BITS, OBARRAY_MAX_BITS, Obarray};
@@ -519,6 +520,58 @@ impl Heap {
         match self.vectors.get_mut(vector.vector_idx().0).slots_mut() {
             Some(v) => v[i] = value,
             None => panic!("vector_set on non-indexable pseudovector"),
+        }
+    }
+
+    /// C: `PVSIZE` on the `struct Lisp_Vector` view that `equal`,
+    /// `sxhash`, the printer and the reader's `#N=` substitution use:
+    /// vectors, closures, records, char-tables (defalt, parent, purpose,
+    /// ascii, contents, extras) and sub-char-tables (whose slot 0 is the
+    /// depth/min_char word, see `SUB_CHAR_TABLE_OFFSET`). `None` for the
+    /// other pseudovectors. `aref` indexing is [`Heap::pvsize`] instead:
+    /// a char-table is indexed by character there.
+    pub fn vector_view_len(&self, obj: LispObject) -> Option<usize> {
+        if !obj.is_vectorlike() {
+            return None;
+        }
+        match self.vectors.get(obj.vector_idx().0) {
+            Vectorlike::Normal(v) | Vectorlike::Closure(v) | Vectorlike::Record(v) => Some(v.len()),
+            Vectorlike::CharTable(t) => Some(t.nslots()),
+            Vectorlike::SubCharTable(t) => Some(t.nslots()),
+            _ => None,
+        }
+    }
+
+    /// C: `AREF` on the vector view (see [`Heap::vector_view_len`]).
+    /// Panics on slot 0 of a sub-char-table, which is not a Lisp object.
+    pub fn vector_view_ref(&self, obj: LispObject, i: usize) -> LispObject {
+        match self.vectors.get(obj.vector_idx().0) {
+            Vectorlike::Normal(v) | Vectorlike::Closure(v) | Vectorlike::Record(v) => v[i],
+            Vectorlike::CharTable(t) => t.slot(i),
+            Vectorlike::SubCharTable(t) => {
+                assert!(
+                    i >= SUB_CHAR_TABLE_OFFSET,
+                    "slot 0 of a sub-char-table is not Lisp"
+                );
+                t.contents[i - SUB_CHAR_TABLE_OFFSET]
+            }
+            _ => panic!("vector_view_ref on a pseudovector without Lisp slots"),
+        }
+    }
+
+    /// C: `ASET` on the vector view (see [`Heap::vector_view_len`]).
+    pub fn vector_view_set(&mut self, obj: LispObject, i: usize, value: LispObject) {
+        match self.vectors.get_mut(obj.vector_idx().0) {
+            Vectorlike::Normal(v) | Vectorlike::Closure(v) | Vectorlike::Record(v) => v[i] = value,
+            Vectorlike::CharTable(t) => t.set_slot(i, value),
+            Vectorlike::SubCharTable(t) => {
+                assert!(
+                    i >= SUB_CHAR_TABLE_OFFSET,
+                    "slot 0 of a sub-char-table is not Lisp"
+                );
+                t.contents[i - SUB_CHAR_TABLE_OFFSET] = value;
+            }
+            _ => panic!("vector_view_set on a pseudovector without Lisp slots"),
         }
     }
 
@@ -1209,6 +1262,11 @@ impl Heap {
                             Vectorlike::Normal(v)
                             | Vectorlike::Closure(v)
                             | Vectorlike::Record(v) => v.len(),
+                            // C: mark_char_table — every Lisp slot (a
+                            // sub-char-table's depth/min_char word is
+                            // not one).
+                            Vectorlike::CharTable(t) => t.nslots(),
+                            Vectorlike::SubCharTable(t) => t.contents.len(),
                             Vectorlike::Obarray(o) => o.buckets.len(),
                             // C: PVEC_SUBR / PVEC_BIGNUM / PVEC_BOOL_VECTOR
                             // have no Lisp children to mark.
@@ -1224,6 +1282,8 @@ impl Heap {
                                 Vectorlike::Normal(v)
                                 | Vectorlike::Closure(v)
                                 | Vectorlike::Record(v) => v[k],
+                                Vectorlike::CharTable(t) => t.slot(k),
+                                Vectorlike::SubCharTable(t) => t.contents[k],
                                 // C: PVEC_OBARRAY pushes every bucket;
                                 // fixnum-0 entries are no-ops when popped.
                                 Vectorlike::Obarray(o) => o.buckets[k],

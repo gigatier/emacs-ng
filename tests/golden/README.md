@@ -86,3 +86,17 @@ diff /tmp/ours.txt /tmp/oracle.txt
 - Do not print `(buffer-list)` itself or depend on which buffer becomes
   current after killing the current one (GNU Emacs -Q has `*Messages*`
   and minibuffers; we have `*scratch*` and the driver's `" *temp*"`).
+
+## Char-table forms (Phase 3)
+
+- `error`, `push` and `lambda` are Lisp (subr.el) and not loaded here:
+  define `error` with `defalias` at the top of the file, write
+  `#'(lambda ...)`, and accumulate with `(setq acc (cons x acc))`.
+- `sxhash-equal` of a structure is only reproducible when every slot is
+  nil or a fixnum: C hashes a heap symbol by address and a builtin one
+  (even `t`) by its position in `lispsym`.
+- Do not `read` to end of file: the oracle's `end-of-file` datum carries
+  the driver's absolute path.
+- Sub-char-tables can only be built from `#^^[DEPTH MIN-CHAR ...]` read
+  syntax (`aref` on a char-table is by character); build long element
+  lists with `make-list` and `concat` rather than typing them out.

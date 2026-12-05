@@ -42,6 +42,7 @@ pub use lisp_core;
 
 pub mod backtrace;
 pub mod boolvec;
+pub mod chartab;
 pub mod data;
 pub mod digest;
 pub mod editfns;

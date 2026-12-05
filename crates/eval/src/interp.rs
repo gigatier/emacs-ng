@@ -322,6 +322,7 @@ impl Interp {
         crate::backtrace::syms_of_backtrace(&mut it);
         crate::data::syms_of_data(&mut it);
         crate::boolvec::syms_of_boolvec(&mut it);
+        crate::chartab::syms_of_chartab(&mut it);
         crate::fns::syms_of_fns(&mut it);
         crate::hash::syms_of_hash(&mut it);
         crate::strfns::syms_of_strfns(&mut it);

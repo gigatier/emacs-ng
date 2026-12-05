@@ -389,6 +389,9 @@ builtin_symbols! {
     (load_history, Qload_history, "load-history"),
     (obarray_cache, Qobarray_cache, "obarray-cache"),
     (char_table_extra_slots, Qchar_table_extra_slots, "char-table-extra-slots"),
+    // C: syms_of_chartab.
+    (char_code_property_table, Qchar_code_property_table, "char-code-property-table"),
+    (char_code_property_alist, Qchar_code_property_alist, "char-code-property-alist"),
     (noninteractive, Qnoninteractive, "noninteractive"),
     (emacs_version, Qemacs_version, "emacs-version"),
     (unix, Qunix, "unix"),

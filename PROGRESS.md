@@ -28,24 +28,26 @@ object representation (`Vectorlike::Buffer`/`Marker`, GC marking,
 moved to `crates/remacs`, whose `--golden` driver now mirrors
 `driver.el` exactly: the file sits in a `" *temp*"` buffer that stays
 current and `read` advances point in it. The golden corpus
-(`tests/golden/*.el`, 15 files, 1802 forms incl. error cases) is
+(`tests/golden/*.el`, 16 files, 2155 forms incl. error cases) is
 **byte-identical** to the 30.2 oracle, also under GC stress
 (`REMACS_GC_STRESS=1`). Phase 0 and Phase 1 milestones previously
 reached (Phase 1: 106/106 corpus files byte-identical).
-Size check (2026-11-22, after the five Rust-idiom tasks): 31.2K lines
-of Rust (lisp-core 7.2K, reader 3.2K, eval 15.2K, buffer 5.0K, remacs
+Size check (2026-12-05, after the char-table slice): 32.9K lines of
+Rust (lisp-core 8.2K, reader 3.3K, eval 15.9K, buffer 5.0K, remacs
 0.3K, test-oracle 0.2K; `find crates -name '*.rs' | xargs cat | wc -l`)
-against the 57.2K lines of C in scope for Phases 0–3 so far (lisp.h,
+against the 58.6K lines of C in scope for Phases 0–3 so far (lisp.h,
 alloc.c, lread.c, print.c, eval.c, data.c, fns.c, floatfns.c, bignum.c,
-buffer.c, buffer.h, insdel.c, marker.c, undo.c, editfns.c); the whole C
-core is 559K lines. DEFUN coverage by C file (433 subrs defined;
+buffer.c, buffer.h, insdel.c, marker.c, undo.c, editfns.c, chartab.c);
+the whole C core is 559K lines. DEFUN coverage by C file (446 subrs
+defined;
 counted by name against the C `DEFUN`s, our side via
 `grep -rhoE 'S_[A-Z0-9_]+ = "[^"]+"' crates/*/src | sort -u | wc -l`):
 eval.c 50/50, data.c 114/120
 (the six left are native-comp, symbols-with-position and user-ptr),
 fns.c 98/107, floatfns.c 25/25, alloc.c 18/22, print.c 9/11,
 lread.c 12/20, character.c 7/10, editfns.c 60/80, buffer.c 30/53,
-marker.c 7/7, insdel.c 1/1, undo.c 1/1, doc.c 1/6 — every gap is listed
+marker.c 7/7, insdel.c 1/1, undo.c 1/1, chartab.c 13/13, doc.c 1/6 —
+every gap is listed
 under "Deferred" below with its reason.
 **Bootstrap probe:** `byte-run.el` and `backquote.el` load, so `defun`
 and `defmacro` work. `subr.el` stops on keymap construction
@@ -54,10 +56,14 @@ and `defmacro` work. `subr.el` stops on keymap construction
 variables `system-type`, `emacs-version`, `minibuffer-local-map` —
 nothing else in its load path is missing (measured by stubbing those and
 reloading).
-**Next (in order):** char-tables (chartab.c, so case/syntax/display
-tables and `char-width-table` can exist), intervals/text properties on
-buffer text, overlays, and a minimal keymap-construction subset of
-keymap.c — what `subr.el` needs. The five Rust-idiom tasks from the
+**Latest slice (2026-12-05):** char-tables — chartab.c complete
+(13/13 DEFUNs), the `#^[...]`/`#^^[...]` read and print syntax, and the
+`aref`/`aset`/`length`/`copy-sequence`/`fillarray`/`equal`/`sxhash`
+integration; golden `chartab.el` (211 forms) byte-identical.
+**Next (in order):** intervals/text properties on buffer text,
+overlays, and a minimal keymap-construction subset of keymap.c — what
+`subr.el` needs; then case tables (casetab.c) and syntax tables, which
+char-tables now make possible. The five Rust-idiom tasks from the
 2026-11-22 review are done (see "Rust idiom tasks" below).
 
 - Reference tree: `./emacs` pinned to tag **emacs-30.2** (read-only,
@@ -751,6 +757,47 @@ doublings, interleaved uninterns):
 ### Ported from search.c
 - [x] `find_newline find_newline_no_quit find_before_next_newline
       scan_newline_from_point` (no newline cache; identical results).
+### Ported from chartab.c (complete: all 13 DEFUNs; 2026-12-05)
+- [x] Object layout in lisp-core (`chartab.rs`): `Vectorlike::CharTable`
+      (`defalt parent purpose ascii contents[64] extras`) and
+      `Vectorlike::SubCharTable` (`depth min_char contents`), the
+      `chartab_size/chars/bits` tables, `CHAR_TABLE_STANDARD_SLOTS` (68),
+      `SUB_CHAR_TABLE_OFFSET` (1), GC marking of every slot, and the
+      `struct Lisp_Vector` view (`Heap::vector_view_len/ref/set`) that
+      `equal`, `sxhash`, the printer and the reader's `#N=` substitution
+      use (`aref` indexes a char-table by character instead).
+- [x] `char_table_ref char_table_ref_and_range char_table_set
+      char_table_set_range char_table_ascii copy_char_table` and their
+      `sub_char_table_*` halves as `Heap` methods (no Lisp calls);
+      `uniprop_table_uncompress` (simple and run-length forms).
+- [x] `make-char-table char-table-subtype char-table-parent
+      set-char-table-parent char-table-extra-slot
+      set-char-table-extra-slot char-table-range set-char-table-range
+      optimize-char-table map-char-table unicode-property-table-internal
+      get-unicode-property-internal put-unicode-property-internal`,
+      `map_char_table`/`map_sub_char_table` (Lisp-function flavor; the
+      same range cons is passed to the function and mutated afterwards,
+      as in C), the uniprop decoder and encoders (including C's quirk of
+      appending the computed index, not the value, in the numeric
+      encoder), `uniprop_table`, `char-code-property-alist`.
+- [x] Integration: `char-table-p` (was a stub), `vector-or-char-table-p`,
+      `arrayp`/`sequencep`, `aref`/`aset` (`CHECK_CHARACTER` on the
+      index), `length` (= `MAX_CHAR`), `elt`, `copy-sequence`,
+      `fillarray` (contents and default only — the stale `ascii` cache
+      is C's behavior), `mapcar`/`mapc`/`mapcan`/`mapconcat` (`listp`
+      error after `length`), `equal` (slot by slot; a sub-char-table's
+      depth/min_char word compares like C's raw slot 0), `sxhash-equal`
+      (`sxhash_vector` over the slot view; 42 for a sub-char-table),
+      `type-of`/`cl-type-of`, and `delete` on a non-sequence now signals
+      `sequencep` as C does (it signalled `listp`).
+- [x] Reader: `#^[...]` (`invalid-read-syntax "Invalid size
+      char-table"`), `#^^[DEPTH MIN-CHAR ...]` (C's `error`s in C's
+      order: size of, depth, size in, minimum character), the `#^x` /
+      `#^^x` messages, `#N=` substitution into both (a sub-char-table
+      from index 2, as C). Printer: `#^[...]`, `#^^[DEPTH MIN_CHAR ...]`
+      with print-length counting the header word; print-level does not
+      apply to vectorlikes in 30.2.
+
 ### Ported in eval for this phase
 - [x] `read` from a buffer stream (point advances as in C; `end-of-file`
       leaves point at ZV), `bufferp markerp integer-or-marker-p
@@ -784,9 +831,9 @@ doublings, interleaved uninterns):
       do not leak into them — pinned by `locals.el`.
 
 ### Differential coverage
-- `tests/golden/buffers.el` (128 forms), `insdel.el` (108 forms) and
-  `locals.el` (76 forms): byte-identical, also under
-  `REMACS_GC_STRESS=1`. Corpus rules for
+- `tests/golden/buffers.el` (128 forms), `insdel.el` (108 forms),
+  `locals.el` (76 forms) and `chartab.el` (211 forms): byte-identical,
+  also under `REMACS_GC_STRESS=1`. Corpus rules for
   buffers (also in `tests/golden/README.md`): every form restores the
   current buffer (the driver reads the next form from it); buffers named
   with a leading space have undo disabled; Lisp-defined hooks and
@@ -795,7 +842,12 @@ doublings, interleaved uninterns):
   `kill-buffer-hook`) get the same no-op definitions on both sides;
   avoid `(buffer-list)` as a value and killing the current buffer
   without a `save-current-buffer` (GNU Emacs falls back to
-  `*Messages*`, which does not exist here).
+  `*Messages*`, which does not exist here). For char-tables: `error`,
+  `push` and `lambda` are Lisp (subr.el), so the corpus defines `error`
+  with `defalias`, writes `#'(lambda ...)` and `(setq acc (cons ...))`;
+  `sxhash-equal` forms use only nil/fixnum slots (a heap symbol hashes
+  by address in C, `t` by its lispsym offset); no `read` to end of file
+  (the oracle's `end-of-file` datum names the driver file).
 
 ### Rust idiom tasks (from the 2026-11-22 review; all done 2026-11-22)
 The port is memory-safe (zero `unsafe`), uses exhaustive enums for every
@@ -852,6 +904,15 @@ golden corpus byte-identical, clippy clean, fmt clean) before commit:
   `reset_buffer_local_variables` are nil), `cursor_in_non_selected_
   windows`-style redisplay bookkeeping, `select-active-regions` region
   saving and file locking in `prepare_to_modify_buffer_1`.
+- chartab.c leftovers: `uniprop_table` loading `international/uni-*.el`
+  when `char-code-property-alist` holds a file name (needs `load`,
+  Phase 7; until then it reads as a failed load, nil); the `c_function`
+  flavor of `map_char_table` and `map_char_table_for_charset` (first C
+  callers: syntax.c, charset.c); the `char-table-extra-slots` properties
+  other C files put at startup (casetab.c `case-table` 3, category.c 2,
+  character.c `char-script-table` 1, coding.c `translation-table` 2,
+  fontset.c 8 and 1, keymap.c 0, syntax.c 0, xdisp.c 1) arrive with
+  those files.
 
 ### Known divergences (buffers)
 - `buf_charpos_to_bytepos` does not plant C's cache markers for far
@@ -869,6 +930,19 @@ golden corpus byte-identical, clippy clean, fmt clean) before commit:
   the corpus avoids depending on it.
 - `read` from a unibyte buffer decodes byte sequences that happen to be
   valid UTF-8 as characters (C reads raw bytes).
+
+### Known divergences (char-tables)
+- Where C has undefined behavior we return something defined: a
+  compressed uniprop string in a *top-level* slot is left alone (C would
+  read a sub-char-table header out of the char-table); a `parent` slot
+  that is not a char-table (only reachable through read syntax) acts as
+  nil in lookups, `map-char-table` and the cycle check;
+  `uniprop_table_uncompress` stops at 128 entries and tolerates a
+  truncated multibyte sequence; the run-length decoder leaves a
+  non-fixnum value other than nil unchanged (C reads the object's bits
+  as an index — nil reads as 0, which we match).
+- `#N=`/`#N#` labels in printed char-tables need `print-circle`, which
+  is still unimplemented (Phase 1 deferral).
 
 ## Conventions log
 

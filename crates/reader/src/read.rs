@@ -81,6 +81,10 @@ enum StackEntry {
     Record { elems: Vec<LispObject> },
     /// C: `RE_byte_code` — `#[...]`.
     ByteCode { elems: Vec<LispObject> },
+    /// C: `RE_char_table` — `#^[...]`.
+    CharTable { elems: Vec<LispObject> },
+    /// C: `RE_sub_char_table` — `#^^[...]`.
+    SubCharTable { elems: Vec<LispObject> },
     /// C: `RE_string_props` — `#(...)`.
     StringProps { elems: Vec<LispObject> },
     /// C: `RE_special` — quote/function/backquote/comma/comma-at.
@@ -246,6 +250,12 @@ impl<'h, 's> Reader<'h, 's> {
                     Some(StackEntry::ByteCode { elems }) => {
                         obj = self.bytecode_from_list(elems)?;
                     }
+                    Some(StackEntry::CharTable { elems }) => {
+                        obj = self.char_table_from_list(&elems)?;
+                    }
+                    Some(StackEntry::SubCharTable { elems }) => {
+                        obj = self.sub_char_table_from_list(&elems)?;
+                    }
                     _ => return invalid_syntax("]"),
                 },
 
@@ -272,9 +282,31 @@ impl<'h, 's> Reader<'h, 's> {
                             continue 'read_obj;
                         }
                         Some(h) if h == '^' as u32 => {
-                            return Err(ReadError::Error(
-                                "#^[...] char-tables not yet ported (Phase 3 object type)".into(),
-                            ));
+                            // #^[...]  -- char-table
+                            // #^^[...] -- sub-char-table
+                            let ch = self.read_char();
+                            if ch == Some('^' as u32) {
+                                let ch = self.read_char();
+                                if ch == Some('[' as u32) {
+                                    stack.push(StackEntry::SubCharTable { elems: Vec::new() });
+                                    continue 'read_obj;
+                                }
+                                self.unread(ch);
+                                return invalid_syntax("#^^");
+                            } else if ch == Some('[' as u32) {
+                                stack.push(StackEntry::CharTable { elems: Vec::new() });
+                                continue 'read_obj;
+                            } else {
+                                // C: INVALID_SYNTAX_WITH_BUFFER — the
+                                // message is the buffered `#^` plus the
+                                // offending character.
+                                self.unread(ch);
+                                let mut msg = String::from("#^");
+                                if let Some(c) = ch.and_then(char::from_u32) {
+                                    msg.push(c);
+                                }
+                                return invalid_syntax(msg);
+                            }
                         }
                         Some(p) if p == '(' as u32 => {
                             // #(...) -- string with properties
@@ -507,6 +539,18 @@ impl<'h, 's> Reader<'h, 's> {
                         continue 'read_obj;
                     }
 
+                    Some(StackEntry::CharTable { mut elems }) => {
+                        elems.push(obj);
+                        stack.push(StackEntry::CharTable { elems });
+                        continue 'read_obj;
+                    }
+
+                    Some(StackEntry::SubCharTable { mut elems }) => {
+                        elems.push(obj);
+                        stack.push(StackEntry::SubCharTable { elems });
+                        continue 'read_obj;
+                    }
+
                     Some(StackEntry::StringProps { mut elems }) => {
                         elems.push(obj);
                         stack.push(StackEntry::StringProps { elems });
@@ -694,6 +738,43 @@ impl<'h, 's> Reader<'h, 's> {
     /// order): validate the `#[...]` slots and build a closure object.
     /// Lazily-loaded (`.elc`-only, pre-Emacs-30) bytecode forms are not
     /// handled since we are never inside `load` of an `.elc`.
+    /// C: `char_table_from_rev_list` — `#^[...]` is read like a vector
+    /// and retagged; it needs at least `CHAR_TABLE_STANDARD_SLOTS`
+    /// elements.
+    fn char_table_from_list(&mut self, elems: &[LispObject]) -> RResult<LispObject> {
+        if elems.len() < lisp_core::CHAR_TABLE_STANDARD_SLOTS {
+            return invalid_syntax("Invalid size char-table");
+        }
+        Ok(self.heap.make_char_table_from_slots(elems))
+    }
+
+    /// C: `sub_char_table_from_rev_list` — `#^^[DEPTH MIN-CHAR ...]`: the
+    /// two C integer fields first, then exactly `chartab_size[DEPTH]`
+    /// contents. These are `error`s in C, not `invalid-read-syntax`.
+    fn sub_char_table_from_list(&mut self, elems: &[LispObject]) -> RResult<LispObject> {
+        if elems.len() < 2 {
+            return Err(ReadError::Error("Invalid size of sub-char-table".into()));
+        }
+        let depth = match elems[0].as_fixnum() {
+            Some(d) if (1..=3).contains(&d) => d as usize,
+            _ => return Err(ReadError::Error("Invalid depth in sub-char-table".into())),
+        };
+        if lisp_core::CHARTAB_SIZE[depth] != elems.len() - 2 {
+            return Err(ReadError::Error("Invalid size in sub-char-table".into()));
+        }
+        let min_char = match elems[1].as_fixnum() {
+            Some(m) if (0..=i64::from(lisp_core::character::MAX_CHAR)).contains(&m) => m as u32,
+            _ => {
+                return Err(ReadError::Error(
+                    "Invalid minimum character in sub-char-table".into(),
+                ));
+            }
+        };
+        Ok(self
+            .heap
+            .make_sub_char_table_from(depth, min_char, elems[2..].to_vec()))
+    }
+
     fn bytecode_from_list(&mut self, mut elems: Vec<LispObject>) -> RResult<LispObject> {
         let size = elems.len();
         let valid = (CLOSURE_STACK_DEPTH..=CLOSURE_INTERACTIVE + 1).contains(&size)
@@ -1372,13 +1453,20 @@ impl<'h, 's> Reader<'h, 's> {
             let cdr = self.heap.cdr(subtree);
             let new_cdr = self.substitute_recurse(object, placeholder, cdr, seen);
             self.heap.set_cdr(subtree, new_cdr);
-        } else if let Some(len) = self.heap.pvsize(subtree) {
-            // Vectors, records and closures; other pseudovectors have no
-            // Lisp-indexable slots (C: ASIZE over a PVEC_* object).
-            for i in 0..len {
-                let elt = self.heap.vector_ref(subtree, i);
+        } else if let Some(len) = self.heap.vector_view_len(subtree) {
+            // Vectors, records, closures, char-tables and sub-char-tables
+            // (C: PVSIZE); other pseudovectors have no Lisp-indexable
+            // slots. C starts a sub-char-table at index 2 — one past its
+            // first Lisp slot — and so do we.
+            let start = if self.heap.is_sub_char_table(subtree) {
+                2
+            } else {
+                0
+            };
+            for i in start..len {
+                let elt = self.heap.vector_view_ref(subtree, i);
                 let new = self.substitute_recurse(object, placeholder, elt, seen);
-                self.heap.vector_set(subtree, i, new);
+                self.heap.vector_view_set(subtree, i, new);
             }
         }
         subtree

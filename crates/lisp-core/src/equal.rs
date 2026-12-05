@@ -144,6 +144,48 @@ impl Heap {
                     if let (Some(v1), Some(v2)) = (self.bool_vector(o1), self.bool_vector(o2)) {
                         return Ok(v1.size == v2.size && v1.data == v2.data);
                     }
+                    // C: PVEC_CHAR_TABLE and PVEC_SUB_CHAR_TABLE sort
+                    // above PVEC_CLOSURE, so they are compared slot by
+                    // slot (the size word carries the type and count).
+                    if self.is_char_table(o1) && self.is_char_table(o2) {
+                        let n1 = self.char_table(o1).unwrap().nslots();
+                        let n2 = self.char_table(o2).unwrap().nslots();
+                        if n1 != n2 {
+                            return Ok(false);
+                        }
+                        for i in 0..n1 {
+                            let v1 = self.char_table(o1).unwrap().slot(i);
+                            let v2 = self.char_table(o2).unwrap().slot(i);
+                            if !self.internal_equal(v1, v2, kind, depth + 1, ht)? {
+                                return Ok(false);
+                            }
+                        }
+                        return Ok(true);
+                    }
+                    if self.is_sub_char_table(o1) && self.is_sub_char_table(o2) {
+                        // Slot 0 is the C depth/min_char word, which
+                        // `AREF` yields as a raw Lisp_Object: it is equal
+                        // only when identical.
+                        let (d1, m1, n1) = {
+                            let t = self.sub_char_table(o1).unwrap();
+                            (t.depth, t.min_char, t.contents.len())
+                        };
+                        let (d2, m2, n2) = {
+                            let t = self.sub_char_table(o2).unwrap();
+                            (t.depth, t.min_char, t.contents.len())
+                        };
+                        if d1 != d2 || m1 != m2 || n1 != n2 {
+                            return Ok(false);
+                        }
+                        for i in 0..n1 {
+                            let v1 = self.sub_char_table(o1).unwrap().contents[i];
+                            let v2 = self.sub_char_table(o2).unwrap().contents[i];
+                            if !self.internal_equal(v1, v2, kind, depth + 1, ht)? {
+                                return Ok(false);
+                            }
+                        }
+                        return Ok(true);
+                    }
                     // Pseudovectors have the type encoded in the size
                     // field, so this test checks the type too. Aside from
                     // true vectors, closures and records, only `eq`

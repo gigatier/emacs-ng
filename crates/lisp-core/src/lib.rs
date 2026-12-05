@@ -22,6 +22,7 @@ mod arena;
 mod boolvector;
 pub mod buffer;
 pub mod character;
+mod chartab;
 mod cons;
 mod equal;
 mod hashtable;
@@ -41,6 +42,10 @@ pub use buffer::{
     BEG, BEG_BYTE, BUF_BYTES_MAX, Buffer, BufferOverflow, BufferSlot, BufferText, BytePos, CharPos,
     GAP_BYTES_DFL, GAP_BYTES_MIN, LAST_PER_BUFFER_IDX, MAX_PER_BUFFER_VARS, N_BUFFER_SLOTS,
     NONEXISTENT_MODTIME_NSECS, UNKNOWN_MODTIME_NSECS, modiff_incr,
+};
+pub use chartab::{
+    CHAR_TABLE_STANDARD_SLOTS, CHARTAB_BITS, CHARTAB_CHARS, CHARTAB_SIZE, CHARTAB_SIZE_BITS,
+    CharTable, SUB_CHAR_TABLE_OFFSET, SubCharTable, chartab_idx,
 };
 pub use cons::Cons;
 pub use equal::{EqualError, EqualKind, EqualTable};

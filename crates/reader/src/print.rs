@@ -286,6 +286,8 @@ impl<'h> Printer<'h> {
                             Buffer(Option<LispObject>),
                             /// insertion type; (position, buffer name) if attached
                             Marker(bool, Option<(usize, LispObject)>),
+                            /// depth, min_char, slot count (incl. the header word)
+                            SubCharTable(usize, u32, usize),
                         }
                         let kind = match self.heap.vectorlike(obj) {
                             // C: print_stack_push_vector ("[", "]", ...)
@@ -324,6 +326,11 @@ impl<'h> Printer<'h> {
                                     )
                                 }),
                             ),
+                            // C: PVEC_CHAR_TABLE → ("#^[", "]") over PVSIZE slots.
+                            Vectorlike::CharTable(t) => Kind::Vector(t.nslots(), "#^[", "]"),
+                            Vectorlike::SubCharTable(t) => {
+                                Kind::SubCharTable(t.depth, t.min_char, t.nslots())
+                            }
                         };
                         match kind {
                             Kind::Bignum(s) => {
@@ -416,6 +423,23 @@ impl<'h> Printer<'h> {
                                 });
                                 // goto next_obj
                             }
+                            // C: PVEC_SUB_CHAR_TABLE — "#^^[" DEPTH MIN_CHAR, then
+                            // the contents from SUB_CHAR_TABLE_OFFSET; print-length
+                            // counts the header word like any slot.
+                            Kind::SubCharTable(depth, min_char, size) => {
+                                self.print_str(&format!("#^^[{depth} {min_char}"));
+                                let print_size = match self.flags.length {
+                                    Some(l) if l >= 0 && (l as usize) < size => l as usize,
+                                    _ => size,
+                                };
+                                self.stack.push(PE::Vector {
+                                    obj,
+                                    idx: lisp_core::SUB_CHAR_TABLE_OFFSET,
+                                    size: print_size,
+                                    truncated: print_size < size,
+                                    close: "]",
+                                });
+                            }
                             Kind::Obarray(count) => {
                                 // C: print_vectorlike_unreadable, PVEC_OBARRAY.
                                 self.print_str(&format!("#<obarray n={count}>"));
@@ -467,7 +491,7 @@ impl<'h> Printer<'h> {
                         if idx > 0 {
                             self.printchar(' ' as u32);
                         }
-                        let elem = self.heap.vector_ref(vobj, idx);
+                        let elem = self.heap.vector_view_ref(vobj, idx);
                         self.stack.push(PE::Vector {
                             obj: vobj,
                             idx: idx + 1,

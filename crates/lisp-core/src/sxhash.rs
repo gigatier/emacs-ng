@@ -28,6 +28,8 @@ pub const PSEUDOVECTOR_FLAG: u64 = 1 << 62;
 pub const PSEUDOVECTOR_AREA_BITS: u32 = 24;
 /// C: `PVEC_CLOSURE` in `enum pvec_type`.
 pub const PVEC_CLOSURE: u64 = 31;
+/// C: `PVEC_CHAR_TABLE`.
+pub const PVEC_CHAR_TABLE: u64 = 32;
 /// C: `PVEC_RECORD`.
 pub const PVEC_RECORD: u64 = 34;
 
@@ -106,6 +108,17 @@ impl Heap {
                 Vectorlike::Record(v) => {
                     self.sxhash_vector(v, pseudovector_asize(PVEC_RECORD, v.len()), depth)
                 }
+                Vectorlike::CharTable(t) => {
+                    let slots: Vec<LispObject> = (0..t.nslots()).map(|i| t.slot(i)).collect();
+                    self.sxhash_vector(
+                        &slots,
+                        pseudovector_asize(PVEC_CHAR_TABLE, slots.len()),
+                        depth,
+                    )
+                }
+                // 'sxhash_vector' can't be applied to a sub-char-table
+                // and it's probably not worth looking into them anyway!
+                Vectorlike::SubCharTable(_) => 42,
                 Vectorlike::Bignum(b) => {
                     // C: sxhash_bignum — the sign, then each limb.
                     let mut hash: u64 = u64::from(b.is_negative());

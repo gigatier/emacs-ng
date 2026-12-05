@@ -1048,6 +1048,10 @@ impl Interp {
             }
             return Ok(if bv.bitref(idxval as usize) { Qt } else { Qnil });
         }
+        if self.heap.is_char_table(array) {
+            let c = self.check_character(idx)?;
+            return Ok(self.heap.char_table_ref(array, c));
+        }
         match self.heap.pvsize(array) {
             Some(size) => {
                 if idxval < 0 || idxval as usize >= size {
@@ -1061,7 +1065,10 @@ impl Interp {
 
     /// C: `ARRAYP` — vector, string, char-table or bool-vector.
     pub fn arrayp(&self, x: LispObject) -> bool {
-        x.is_string() || self.heap.is_plain_vector(x) || self.heap.is_bool_vector(x)
+        x.is_string()
+            || self.heap.is_plain_vector(x)
+            || self.heap.is_char_table(x)
+            || self.heap.is_bool_vector(x)
     }
 
     /// C: `Faset`.
@@ -1087,6 +1094,11 @@ impl Interp {
                 .bool_vector_mut(array)
                 .unwrap()
                 .set(idxval as usize, !newelt.is_nil());
+            return Ok(newelt);
+        }
+        if self.heap.is_char_table(array) {
+            let c = self.check_character(idx)?;
+            self.heap.char_table_set(array, c, newelt);
             return Ok(newelt);
         }
         // STRINGP
@@ -1724,6 +1736,8 @@ impl Interp {
                 Vectorlike::BoolVector(_) => Qbool_vector,
                 Vectorlike::Buffer(_) => Qbuffer,
                 Vectorlike::Marker(_) => Qmarker,
+                Vectorlike::CharTable(_) => Qchar_table,
+                Vectorlike::SubCharTable(_) => Qsub_char_table,
                 Vectorlike::Subr(s) => {
                     if s.max_args == UNEVALLED {
                         Qspecial_form
@@ -1906,14 +1920,16 @@ crate::defsubr! {
 }
 crate::defsubr! {
     S_CHAR_TABLE_P = "char-table-p", min 1;
-    fn f_char_table_p(_it, _object) -> EvalResult {
-        Ok(Qnil)
+    fn f_char_table_p(it, object) -> EvalResult {
+        Ok(bool_to_lisp(it.heap.is_char_table(object)))
     }
 }
 crate::defsubr! {
     S_VECTOR_OR_CHAR_TABLE_P = "vector-or-char-table-p", min 1;
     fn f_vector_or_char_table_p(it, object) -> EvalResult {
-        Ok(bool_to_lisp(it.heap.is_plain_vector(object)))
+        Ok(bool_to_lisp(
+            it.heap.is_plain_vector(object) || it.heap.is_char_table(object),
+        ))
     }
 }
 crate::defsubr! {
